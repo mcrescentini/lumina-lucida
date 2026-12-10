@@ -123,7 +123,6 @@ fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
 }
 
 /// Rating and label for an item: sidecar XMP, then the JPEG's embedded XMP, then the RAW's.
-#[cfg(test)]
 pub fn read_item(item: &Item) -> Meta {
     read_item_full(item).0
 }

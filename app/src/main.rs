@@ -13,6 +13,7 @@ mod iptc;
 mod jpegmeta;
 mod loader;
 mod meta;
+mod output;
 mod paint;
 mod similar;
 mod theme;

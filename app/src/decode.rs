@@ -267,6 +267,13 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
     }
 }
 
+/// Full-resolution source pixels and the file's orientation (export, print).
+pub fn source_rgb(path: &Path) -> Result<(Rgb, u8), String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (rgb, o, _) = load_source(path, &bytes, u32::MAX)?;
+    Ok((rgb, o))
+}
+
 /// Thumbnail pixels (longest side `THUMB_PX`) and orientation.
 pub fn thumb_rgb(path: &Path) -> Result<(Rgb, u8), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;

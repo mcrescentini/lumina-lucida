@@ -219,6 +219,20 @@ impl App {
                 self.open_ingest();
             }
             ui.separator();
+            if ui.add_enabled(has, egui::Button::new("Esporta…   Cmd+Maiusc+E")).clicked() {
+                self.output.open = Some(super::outputui::Task::Export);
+            }
+            if ui.add_enabled(has, egui::Button::new("Contact sheet PDF…")).clicked() {
+                self.output.open = Some(super::outputui::Task::Sheet);
+            }
+            if ui.add_enabled(has, egui::Button::new("Galleria web…")).clicked() {
+                self.output.open = Some(super::outputui::Task::Gallery);
+            }
+            if ui.add_enabled(has, egui::Button::new("Stampa…   Cmd+P")).clicked() {
+                let ctx = ui.ctx().clone();
+                self.print(&ctx);
+            }
+            ui.separator();
             if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Salva selezione come collezione…")).clicked() {
                 self.save_collection();
             }

@@ -1,0 +1,528 @@
+//! Output: export (resize, sharpen, watermark, metadata), contact sheets and print layouts as PDF
+//! (written by a minimal PDF generator, no dependencies), static web galleries.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::{self, Item};
+use crate::decode::{self, Rgb};
+use crate::{ingest, jpegmeta, vars, xmp};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Format {
+    Jpeg,
+    Png,
+    Tiff,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MetaMode {
+    All,
+    Copyright,
+    None,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExportOptions {
+    pub format: Format,
+    pub quality: u8,
+    /// Longest side in pixels; 0 keeps the original size.
+    pub long_side: u32,
+    /// Unsharp mask amount (0 = off, 0.5 = moderate).
+    pub sharpen: f32,
+    pub meta: MetaMode,
+    /// File name template without extension; empty keeps the original name.
+    pub rename: String,
+    pub watermark: String,
+    /// Develop RAW files from the sensor data instead of using their preview.
+    pub develop_raw: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self { format: Format::Jpeg, quality: 90, long_side: 2048, sharpen: 0.3, meta: MetaMode::All, rename: String::new(), watermark: String::new(), develop_raw: false }
+    }
+}
+
+/// Applies an EXIF orientation to the pixels.
+pub fn orient(src: Rgb, o: u8) -> Rgb {
+    if o <= 1 || o > 8 {
+        return src;
+    }
+    let (w, h) = (src.w, src.h);
+    let swap = o >= 5;
+    let (nw, nh) = if swap { (h, w) } else { (w, h) };
+    let mut px = vec![0u8; w * h * 3];
+    for y in 0..nh {
+        for x in 0..nw {
+            // Source pixel shown at display position (x, y).
+            let (sx, sy) = match o {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                8 => (w - 1 - y, x),
+                _ => (x, y),
+            };
+            let s = (sy * w + sx) * 3;
+            let d = (y * nw + x) * 3;
+            px[d..d + 3].copy_from_slice(&src.px[s..s + 3]);
+        }
+    }
+    Rgb { w: nw, h: nh, px }
+}
+
+/// Unsharp mask with a 3×3 box blur.
+pub fn sharpen(img: &mut Rgb, amount: f32) {
+    if amount <= 0.0 || img.w < 3 || img.h < 3 {
+        return;
+    }
+    let (w, h) = (img.w, img.h);
+    let src = img.px.clone();
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            for c in 0..3 {
+                let mut s = 0u32;
+                for dy in 0..3 {
+                    for dx in 0..3 {
+                        s += u32::from(src[((y + dy - 1) * w + (x + dx - 1)) * 3 + c]);
+                    }
+                }
+                let o = f32::from(src[(y * w + x) * 3 + c]);
+                let v = o + amount * (o - s as f32 / 9.0);
+                img.px[(y * w + x) * 3 + c] = v.clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Draws `text` in the bottom-right corner, white with a soft shadow.
+pub fn watermark(img: &mut Rgb, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let Ok(font) = FontRef::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT) else { return };
+    let size = (img.w.min(img.h) as f32 / 28.0).max(12.0);
+    let sf = font.as_scaled(PxScale::from(size));
+    let width: f32 = text.chars().map(|c| sf.h_advance(sf.glyph_id(c))).sum();
+    let margin = size;
+    let mut x = img.w as f32 - width - margin;
+    let baseline = img.h as f32 - margin;
+    for c in text.chars() {
+        let gid = sf.glyph_id(c);
+        let glyph = gid.with_scale_and_position(size, ab_glyph::point(x, baseline));
+        x += sf.h_advance(gid);
+        let Some(outline) = font.outline_glyph(glyph) else { continue };
+        let b = outline.px_bounds();
+        outline.draw(|gx, gy, cov| {
+            for (off, val, alpha) in [(2i64, 0.0f32, 0.45f32), (0, 255.0, 0.85)] {
+                let px = b.min.x as i64 + i64::from(gx) + off;
+                let py = b.min.y as i64 + i64::from(gy) + off;
+                if px < 0 || py < 0 || px >= img.w as i64 || py >= img.h as i64 {
+                    continue;
+                }
+                let i = (py as usize * img.w + px as usize) * 3;
+                let a = cov * alpha;
+                for ch in 0..3 {
+                    let o = f32::from(img.px[i + ch]);
+                    img.px[i + ch] = (o + (val - o) * a) as u8;
+                }
+            }
+        });
+    }
+}
+
+/// XMP to embed: all of the source's, only rights/creator, or nothing.
+fn export_xmp(item: &Item, mode: MetaMode) -> Option<String> {
+    if mode == MetaMode::None {
+        return None;
+    }
+    let all = crate::iptc::read_all(item);
+    let mut x = xmp::empty_xmpmeta();
+    let keep: Vec<&str> = match mode {
+        MetaMode::All => crate::iptc::FIELDS.iter().map(|f| f.id).chain(["keywords", "hier_keywords"]).collect(),
+        _ => vec!["creator", "rights", "usage_terms", "web_statement", "credit"],
+    };
+    for id in keep {
+        if let (Some(f), Some(v)) = (crate::iptc::field(id), all.get(id)) {
+            x = xmp::set_value(&x, f.prop, Some(v)).ok()?;
+        }
+    }
+    if mode == MetaMode::All {
+        let m = crate::meta::read_item(item);
+        if m.rating != 0 {
+            x = xmp::set(&x, xmp::RATING, Some(&m.rating.to_string())).ok()?;
+        }
+        if let Some(l) = m.label {
+            x = xmp::set(&x, xmp::LABEL, Some(l.xmp_name())).ok()?;
+        }
+    }
+    Some(x)
+}
+
+/// The source's EXIF segment payload (from the JPEG, or the RAW's embedded preview).
+fn source_exif(item: &Item) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(item.jpeg.as_deref().or(item.raw.as_deref())?).ok()?;
+    let jpeg: &[u8] = if catalog::is_raw(item.display()) && item.jpeg.is_none() { lucida_raw::embedded_preview(&bytes)?.jpeg } else { &bytes };
+    let (segs, _) = jpegmeta::segments(jpeg).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE1 && jpeg[s.payload.clone()].starts_with(b"Exif\0\0"))?;
+    Some(jpeg[s.range.clone()].to_vec())
+}
+
+pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> Result<PathBuf, String> {
+    let src_path = if o.develop_raw { item.raw.as_deref().unwrap_or(item.display()) } else { item.display() };
+    let (rgb, orientation) = if o.develop_raw && item.raw.is_some() {
+        let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
+        (decode::develop(&bytes, u32::MAX)?.0, 1)
+    } else {
+        decode::source_rgb(src_path)?
+    };
+    let user_o = crate::meta::read_item(item).orientation.unwrap_or(orientation);
+    let mut img = orient(rgb, user_o);
+    if o.long_side > 0 {
+        img = decode::fit(img, o.long_side);
+    }
+    sharpen(&mut img, o.sharpen);
+    let ctx = vars::Context::for_item(item, seq);
+    watermark(&mut img, &vars::expand(&o.watermark, &ctx));
+    let stem = if o.rename.trim().is_empty() { item.stem.clone() } else { ingest::sanitize(&vars::expand(&o.rename, &ctx)) };
+    let ext = match o.format {
+        Format::Jpeg => "jpg",
+        Format::Png => "png",
+        Format::Tiff => "tif",
+    };
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let stem = crate::fileops::free_stem(dest, &stem, &[ext.to_string()], &[]);
+    let out_path = dest.join(format!("{stem}.{ext}"));
+    let bytes = match o.format {
+        Format::Jpeg => {
+            let mut buf = Vec::new();
+            jpeg_encoder::Encoder::new(&mut buf, o.quality.clamp(1, 100)).encode(&img.px, img.w as u16, img.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+            if o.meta == MetaMode::All
+                && let Some(exif) = source_exif(item)
+            {
+                // Insert the camera EXIF after SOI; pixels are already upright.
+                let mut with = buf[..2].to_vec();
+                with.extend_from_slice(&exif);
+                with.extend_from_slice(&buf[2..]);
+                buf = jpegmeta::patch_exif_orientation(&with, 1).unwrap_or(with);
+            }
+            if let Some(x) = export_xmp(item, o.meta) {
+                buf = jpegmeta::replace_xmp(&buf, &xmp::wrap_packet(&x, 0))?;
+            }
+            buf
+        }
+        Format::Png | Format::Tiff => {
+            let im = image::RgbImage::from_raw(img.w as u32, img.h as u32, img.px).ok_or("immagine non valida")?;
+            let mut cur = std::io::Cursor::new(Vec::new());
+            let f = if o.format == Format::Png { image::ImageFormat::Png } else { image::ImageFormat::Tiff };
+            im.write_to(&mut cur, f).map_err(|e| e.to_string())?;
+            if let Some(x) = export_xmp(item, o.meta) {
+                // PNG/TIFF: metadata goes into a sidecar next to the export.
+                let _ = std::fs::write(dest.join(format!("{stem}.xmp")), xmp::wrap_packet(&x, 0));
+            }
+            cur.into_inner()
+        }
+    };
+    crate::writer::atomic_write(&out_path, &bytes)?;
+    Ok(out_path)
+}
+
+// ----- PDF -------------------------------------------------------------------------------------
+
+/// A tiny PDF writer: pages with JPEG images and Helvetica text (WinAnsi), nothing else.
+pub struct Pdf {
+    objects: Vec<Vec<u8>>,
+    pages: Vec<usize>,
+    font: usize,
+}
+
+pub struct Page {
+    content: String,
+    images: Vec<(String, usize)>,
+}
+
+fn win_ansi(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        let b = match c {
+            '(' | ')' | '\\' => {
+                out.push(b'\\');
+                c as u8
+            }
+            c if (c as u32) < 128 => c as u8,
+            'à' => 0xE0,
+            'á' => 0xE1,
+            'è' => 0xE8,
+            'é' => 0xE9,
+            'ì' => 0xEC,
+            'ò' => 0xF2,
+            'ù' => 0xF9,
+            'À' => 0xC0,
+            'È' => 0xC8,
+            'É' => 0xC9,
+            '’' => b'\'',
+            '…' => 0x85,
+            '©' => 0xA9,
+            '°' => 0xB0,
+            _ => b'?',
+        };
+        out.push(b);
+    }
+    out
+}
+
+impl Pdf {
+    pub fn new() -> Self {
+        let mut p = Pdf { objects: Vec::new(), pages: Vec::new(), font: 0 };
+        p.font = p.add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+        p
+    }
+
+    fn add(&mut self, body: Vec<u8>) -> usize {
+        self.objects.push(body);
+        self.objects.len()
+    }
+
+    /// Adds a JPEG image; returns its object number.
+    pub fn image(&mut self, jpeg: &[u8], w: usize, h: usize) -> usize {
+        let mut o = format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n", jpeg.len()).into_bytes();
+        o.extend_from_slice(jpeg);
+        o.extend_from_slice(b"\nendstream");
+        self.add(o)
+    }
+
+    pub fn page(&mut self, page: Page, width: f32, height: f32) {
+        let mut content = Vec::new();
+        content.extend_from_slice(page.content.as_bytes());
+        let stream = {
+            let mut s = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+            s.extend_from_slice(&content);
+            s.extend_from_slice(b"\nendstream");
+            s
+        };
+        let c = self.add(stream);
+        let xobjs: String = page.images.iter().map(|(n, o)| format!("/{n} {o} 0 R ")).collect();
+        let body = format!("<< /Type /Page /Parent PAGES 0 R /MediaBox [0 0 {width} {height}] /Contents {c} 0 R /Resources << /Font << /F1 {} 0 R >> /XObject << {xobjs}>> >> >>", self.font);
+        let p = self.add(body.into_bytes());
+        self.pages.push(p);
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        let kids: String = self.pages.iter().map(|p| format!("{p} 0 R ")).collect();
+        let pages_no = self.objects.len() + 1;
+        let pages = format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", self.pages.len());
+        for &p in &self.pages {
+            let s = String::from_utf8_lossy(&self.objects[p - 1]).replace("PAGES 0 R", &format!("{pages_no} 0 R"));
+            self.objects[p - 1] = s.into_bytes();
+        }
+        self.add(pages.into_bytes());
+        let catalog = self.add(format!("<< /Type /Catalog /Pages {pages_no} 0 R >>").into_bytes());
+        let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in self.objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let mut x = format!("xref\n0 {}\n0000000000 65535 f \n", self.objects.len() + 1);
+        for off in offsets {
+            let _ = writeln!(x, "{off:010} 00000 n ");
+        }
+        let _ = write!(x, "trailer\n<< /Size {} /Root {catalog} 0 R >>\nstartxref\n{xref}\n%%EOF\n", self.objects.len() + 1);
+        out.extend_from_slice(x.as_bytes());
+        out
+    }
+}
+
+impl Page {
+    pub fn new() -> Self {
+        Page { content: String::new(), images: Vec::new() }
+    }
+
+    pub fn draw_image(&mut self, obj: usize, x: f32, y: f32, w: f32, h: f32) {
+        let name = format!("Im{}", self.images.len() + 1);
+        let _ = writeln!(self.content, "q {w:.2} 0 0 {h:.2} {x:.2} {y:.2} cm /{name} Do Q");
+        self.images.push((name, obj));
+    }
+
+    pub fn text(&mut self, x: f32, y: f32, size: f32, s: &str) {
+        let bytes = win_ansi(s);
+        let mut lit = String::new();
+        for b in bytes {
+            if b < 128 {
+                lit.push(b as char);
+            } else {
+                let _ = write!(lit, "\\{b:03o}");
+            }
+        }
+        let _ = writeln!(self.content, "BT /F1 {size:.1} Tf {x:.2} {y:.2} Td ({lit}) Tj ET");
+    }
+}
+
+fn jpeg_of(rgb: &Rgb, q: u8) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    jpeg_encoder::Encoder::new(&mut buf, q).encode(&rgb.px, rgb.w as u16, rgb.h as u16, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(buf)
+}
+
+fn upright(item: &Item, max: u32) -> Option<Rgb> {
+    let (rgb, o) = decode::source_rgb(item.display()).ok()?;
+    let o = crate::meta::read_item(item).orientation.unwrap_or(o);
+    Some(decode::fit(orient(rgb, o), max))
+}
+
+/// A4 contact sheet: `cols`×`rows` cells per page, caption from a variables template.
+pub fn contact_sheet(items: &[Item], cols: usize, rows: usize, title: &str, caption: &str, mut progress: impl FnMut(usize)) -> Vec<u8> {
+    let (pw, ph) = (595.0f32, 842.0f32);
+    let margin = 28.0;
+    let header = if title.is_empty() { 0.0 } else { 24.0 };
+    let cell_w = (pw - 2.0 * margin) / cols as f32;
+    let cell_h = (ph - 2.0 * margin - header) / rows as f32;
+    let mut pdf = Pdf::new();
+    for (pn, chunk) in items.chunks(cols * rows).enumerate() {
+        let mut page = Page::new();
+        if !title.is_empty() {
+            page.text(margin, ph - margin - 14.0, 14.0, title);
+        }
+        page.text(pw - margin - 40.0, margin / 2.0, 8.0, &format!("{}", pn + 1));
+        for (i, it) in chunk.iter().enumerate() {
+            progress(pn * cols * rows + i + 1);
+            let (c, r) = (i % cols, i / cols);
+            let x0 = margin + c as f32 * cell_w;
+            let y_top = ph - margin - header - r as f32 * cell_h;
+            let img_box_h = cell_h - 22.0;
+            if let Some(rgb) = upright(it, 900)
+                && let Some(j) = jpeg_of(&rgb, 82)
+            {
+                let o = pdf.image(&j, rgb.w, rgb.h);
+                let s = ((cell_w - 8.0) / rgb.w as f32).min((img_box_h - 4.0) / rgb.h as f32);
+                let (w, h) = (rgb.w as f32 * s, rgb.h as f32 * s);
+                page.draw_image(o, x0 + (cell_w - w) / 2.0, y_top - 2.0 - (img_box_h - h) / 2.0 - h, w, h);
+            }
+            let ctx = vars::Context::for_item(it, pn * cols * rows + i + 1);
+            let text: String = vars::expand(caption, &ctx).chars().take((cell_w / 4.2) as usize).collect();
+            page.text(x0 + 4.0, y_top - cell_h + 8.0, 7.5, &text);
+        }
+        pdf.page(page, pw, ph);
+    }
+    pdf.finish()
+}
+
+/// One photo per A4 page, fitted, with an optional caption: the print layout.
+pub fn print_pages(items: &[Item], caption: &str) -> Vec<u8> {
+    let (pw, ph) = (595.0f32, 842.0f32);
+    let mut pdf = Pdf::new();
+    for (n, it) in items.iter().enumerate() {
+        let mut page = Page::new();
+        if let Some(rgb) = upright(it, 3000)
+            && let Some(j) = jpeg_of(&rgb, 92)
+        {
+            let o = pdf.image(&j, rgb.w, rgb.h);
+            let s = ((pw - 56.0) / rgb.w as f32).min((ph - 100.0) / rgb.h as f32);
+            let (w, h) = (rgb.w as f32 * s, rgb.h as f32 * s);
+            page.draw_image(o, (pw - w) / 2.0, (ph - h) / 2.0 + 12.0, w, h);
+        }
+        if !caption.is_empty() {
+            page.text(28.0, 30.0, 9.0, &vars::expand(caption, &vars::Context::for_item(it, n + 1)));
+        }
+        pdf.page(page, pw, ph);
+    }
+    pdf.finish()
+}
+
+/// Static web gallery: `index.html` + `img/` (large) + `thumb/` (small).
+pub fn web_gallery(items: &[Item], dest: &Path, title: &str, mut progress: impl FnMut(usize)) -> Result<PathBuf, String> {
+    let large = ExportOptions { long_side: 2048, quality: 86, meta: MetaMode::Copyright, ..Default::default() };
+    let small = ExportOptions { long_side: 480, quality: 80, sharpen: 0.4, meta: MetaMode::None, ..Default::default() };
+    let mut cells = String::new();
+    for (i, it) in items.iter().enumerate() {
+        progress(i + 1);
+        let big = export_item(it, i + 1, &dest.join("img"), &large)?;
+        let th = export_item(it, i + 1, &dest.join("thumb"), &small)?;
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let cap = crate::iptc::read_all(it).get("title").map(crate::iptc::to_text).unwrap_or_default();
+        let _ = write!(cells, "<a href=\"img/{}\" data-cap=\"{}\"><img loading=\"lazy\" src=\"thumb/{}\" alt=\"\"></a>\n", name(&big), html(&cap), name(&th));
+    }
+    let page = format!(
+        "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title>\
+<style>body{{margin:0;background:#1e2534;color:#e4e9f2;font:15px system-ui,sans-serif}}h1{{font-weight:500;margin:24px}}\
+.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;padding:0 16px 24px}}.g img{{width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:6px;display:block}}\
+#lb{{position:fixed;inset:0;background:rgba(0,0,0,.92);display:none;align-items:center;justify-content:center;flex-direction:column}}#lb img{{max-width:94vw;max-height:86vh}}#lb p{{margin:12px}}</style></head>\
+<body><h1>{t}</h1><div class=\"g\">\n{cells}</div><div id=\"lb\"><img id=\"lbi\" alt=\"\"><p id=\"lbc\"></p></div>\
+<script>const a=[...document.querySelectorAll('.g a')];let i=0;const lb=document.getElementById('lb');function show(n){{i=(n+a.length)%a.length;document.getElementById('lbi').src=a[i].href;document.getElementById('lbc').textContent=a[i].dataset.cap;lb.style.display='flex'}}\
+a.forEach((x,n)=>x.onclick=e=>{{e.preventDefault();show(n)}});lb.onclick=()=>lb.style.display='none';document.onkeydown=e=>{{if(lb.style.display!=='flex')return;if(e.key==='ArrowRight')show(i+1);if(e.key==='ArrowLeft')show(i-1);if(e.key==='Escape')lb.style.display='none'}}</script></body></html>",
+        t = html(title)
+    );
+    let index = dest.join("index.html");
+    std::fs::write(&index, page).map_err(|e| e.to_string())?;
+    Ok(index)
+}
+
+fn html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(dir: &Path, name: &str) -> Item {
+        let img = image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+        img.save(dir.join(name)).unwrap();
+        catalog::scan(dir).unwrap().items.into_iter().find(|i| i.name == name).unwrap()
+    }
+
+    #[test]
+    fn orientation_of_pixels() {
+        let src = Rgb { w: 2, h: 1, px: vec![1, 1, 1, 2, 2, 2] };
+        let r = orient(Rgb { w: 2, h: 1, px: src.px.clone() }, 6);
+        assert_eq!((r.w, r.h, r.px[0], r.px[3]), (1, 2, 1, 2), "90° clockwise: left pixel goes on top");
+        let r = orient(src, 8);
+        assert_eq!((r.w, r.h, r.px[0]), (1, 2, 2));
+    }
+
+    #[test]
+    fn exports_with_metadata_and_writes_pdf_and_gallery() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let it = photo(dir.path(), "a.jpg");
+        crate::writer::write_with(
+            &dir.path().join("a.jpg"),
+            &|x| crate::iptc::apply_edits(x, &[crate::iptc::Edit { field: "rights".into(), mode: crate::iptc::Mode::Replace, text: "© Anna".into() }, crate::iptc::Edit { field: "city".into(), mode: crate::iptc::Mode::Replace, text: "Roma".into() }]),
+        )
+        .unwrap();
+        let o = ExportOptions { long_side: 300, meta: MetaMode::Copyright, watermark: "© Anna".into(), rename: "web_{seq:2}".into(), ..Default::default() };
+        let p = export_item(&it, 3, out.path(), &o).unwrap();
+        assert_eq!(p.file_name().unwrap(), "web_03.jpg");
+        let bytes = std::fs::read(&p).unwrap();
+        let x = jpegmeta::read_xmp(&bytes).unwrap().to_string();
+        assert!(x.contains("© Anna") && !x.contains("Roma"), "copyright only");
+        let f = decode::full(&p).unwrap();
+        assert_eq!(f.size, [300, 200]);
+        let pdf = contact_sheet(std::slice::from_ref(&it), 4, 5, "Provini città", "{filename}", |_| {});
+        assert!(pdf.starts_with(b"%PDF-1.4") && pdf.ends_with(b"%%EOF\n"));
+        assert!(memchr::memmem::find(&pdf, b"/DCTDecode").is_some());
+        // Every xref entry points at its object.
+        let sx = memchr::memmem::rfind(&pdf, b"startxref\n").unwrap() + 10;
+        let xref_at: usize = String::from_utf8_lossy(&pdf[sx..]).lines().next().unwrap().parse().unwrap();
+        let table = String::from_utf8_lossy(&pdf[xref_at..]).into_owned();
+        for (n, line) in table.lines().skip(3).take_while(|l| l.ends_with(" n ")).enumerate() {
+            let off: usize = line[..10].parse().unwrap();
+            assert!(pdf[off..].starts_with(format!("{} 0 obj", n + 1).as_bytes()), "object {}", n + 1);
+        }
+        std::fs::write(out.path().join("sheet.pdf"), &pdf).unwrap();
+        if let Ok(dir) = std::env::var("LUCIDA_KEEP_PDF") {
+            std::fs::write(Path::new(&dir).join("sheet.pdf"), &pdf).unwrap();
+        }
+        let idx = web_gallery(std::slice::from_ref(&it), &out.path().join("web"), "Galleria", |_| {}).unwrap();
+        assert!(std::fs::read_to_string(idx).unwrap().contains("thumb/a.jpg"));
+    }
+}

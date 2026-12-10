@@ -14,6 +14,7 @@ mod dupes;
 mod files;
 mod map;
 mod metaui;
+mod outputui;
 mod search;
 mod view;
 
@@ -52,6 +53,7 @@ struct Prefs {
     osd_template: String,
     libraries: Vec<PathBuf>,
     saved_searches: Vec<crate::index::SavedSearch>,
+    export: crate::output::ExportOptions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +121,7 @@ impl Default for Prefs {
             osd_template: "{name}   {pos}   {shutter}  {aperture}  {iso}  {focal}   {camera}".into(),
             libraries: Vec::new(),
             saved_searches: Vec::new(),
+            export: crate::output::ExportOptions::default(),
         }
     }
 }
@@ -193,6 +196,7 @@ pub struct App {
     search: search::SearchUi,
     dupes: dupes::DupesUi,
     map: map::MapUi,
+    output: outputui::OutputUi,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -257,6 +261,7 @@ impl App {
             search: search::SearchUi::default(),
             dupes: dupes::DupesUi::default(),
             map: map::MapUi::new(cc.egui_ctx.clone()),
+            output: outputui::OutputUi::default(),
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -677,6 +682,14 @@ impl App {
         if cmd && pressed(Key::K) {
             self.prefs.show_info = true;
             self.metaui.tab = metaui::RightTab::Keywords;
+            return;
+        }
+        if cmd && shift && pressed(Key::E) {
+            self.output.open = Some(outputui::Task::Export);
+            return;
+        }
+        if cmd && pressed(Key::P) {
+            self.print(ctx);
             return;
         }
         if cmd && pressed(Key::F) {
@@ -1407,6 +1420,7 @@ impl eframe::App for App {
         self.search_window(&ctx);
         self.dupes_window(&ctx);
         self.geo_windows(&ctx);
+        self.output_window(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
