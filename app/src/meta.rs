@@ -131,28 +131,66 @@ pub fn read_item(item: &Item) -> Meta {
 /// Rating/label plus the EXIF capture time (`YYYY:MM:DD HH:MM:SS`, sorts as text), read from the
 /// sidecar and the first bytes of the files only.
 pub fn read_item_full(item: &Item) -> (Meta, Option<String>) {
+    let s = read_scan(item);
+    (s.meta, s.date)
+}
+
+/// What the folder scan learns about an item without decoding it.
+#[derive(Clone, Debug, Default)]
+pub struct Scanned {
+    pub meta: Meta,
+    pub date: Option<String>,
+    pub gps: Option<crate::geo::Gps>,
+}
+
+/// XMP dates are ISO 8601 (`2025-06-11T16:05:00+02:00`); EXIF style is `2025:06:11 16:05:00`.
+pub fn iso_to_exif_date(s: &str) -> Option<String> {
+    let s = s.trim();
+    let (d, t) = s.split_once('T').unwrap_or((s, "00:00:00"));
+    let t: String = t.chars().take(8).collect();
+    let d = d.replace('-', ":");
+    (d.len() == 10).then(|| format!("{d} {}", if t.len() == 8 { t } else { format!("{t:0<8}") }))
+}
+
+pub fn read_scan(item: &Item) -> Scanned {
     let mut meta = None;
+    let mut date = None;
+    let mut gps = None;
     if let Some(s) = &item.sidecar
         && let Ok(text) = std::fs::read_to_string(s)
     {
         meta = parse_xmp(&text);
+        // Corrections made in Lucida (or Lightroom) live in the sidecar and win.
+        date = xmp_value(&text, "exif:DateTimeOriginal").and_then(|v| iso_to_exif_date(&v));
+        gps = crate::geo::from_xmp(&text);
     }
-    let mut date = None;
     for p in [&item.jpeg, &item.other, &item.raw].into_iter().flatten() {
         // XMP sits in the first APP1 segments of a JPEG, and near the start of TIFF-based raws.
         let max = if catalog::is_raw(p) { 4 << 20 } else { 512 << 10 };
         let Some(head) = read_head(p, max) else { continue };
+        let xmp = find_xmp(&head);
         if meta.is_none() {
-            meta = find_xmp(&head).and_then(parse_xmp);
+            meta = xmp.and_then(parse_xmp);
         }
         if date.is_none() {
-            date = capture_date(&head);
+            date = xmp.and_then(|x| xmp_value(x, "exif:DateTimeOriginal")).and_then(|v| iso_to_exif_date(&v)).or_else(|| capture_date(&head));
         }
-        if meta.is_some() && date.is_some() {
+        if gps.is_none() {
+            gps = xmp.and_then(crate::geo::from_xmp).or_else(|| exif_of(&head).as_ref().and_then(crate::geo::from_exif));
+        }
+        if meta.is_some() && date.is_some() && gps.is_some() {
             break;
         }
     }
-    (meta.unwrap_or_default(), date)
+    Scanned { meta: meta.unwrap_or_default(), date, gps }
+}
+
+fn exif_of(head: &[u8]) -> Option<exif::Exif> {
+    let r = exif::Reader::new();
+    r.read_from_container(&mut std::io::Cursor::new(head)).ok().or_else(|| {
+        let pos = memchr::memmem::find(head, b"Exif\0\0")?;
+        r.read_raw(head[pos + 6..].to_vec()).ok()
+    })
 }
 
 /// EXIF DateTimeOriginal from the start of a file (JPEG, TIFF-based RAW, or any file carrying an

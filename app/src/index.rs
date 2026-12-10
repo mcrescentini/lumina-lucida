@@ -30,6 +30,8 @@ pub struct Entry {
     pub city: String,
     pub country: String,
     pub kinds: String,
+    #[serde(default)]
+    pub gps: Option<(f64, f64)>,
 }
 
 impl Entry {
@@ -55,7 +57,7 @@ pub fn stamp(item: &Item) -> u64 {
 
 /// Reads everything the index stores for an item (first bytes of the files only).
 pub fn entry_for(item: &Item) -> Entry {
-    let (meta, date) = crate::meta::read_item_full(item);
+    let crate::meta::Scanned { meta, date, gps } = crate::meta::read_scan(item);
     let ctx = crate::vars::Context::for_item(item, 0);
     let v = |k: &str| ctx.values.get(k).cloned().unwrap_or_default();
     let iptc = crate::iptc::read_all(item);
@@ -81,6 +83,7 @@ pub fn entry_for(item: &Item) -> Entry {
         city: text("city"),
         country: text("country"),
         kinds: item.kinds(),
+        gps: gps.map(|g| (g.lat, g.lon)),
     }
 }
 
@@ -207,6 +210,11 @@ pub struct Query {
     pub date_from: String,
     pub date_to: String,
     pub under: String,
+    /// `lat, lon` of the centre for a radius search.
+    #[serde(default)]
+    pub near: String,
+    #[serde(default)]
+    pub radius_km: f64,
 }
 
 impl Query {
@@ -224,6 +232,13 @@ impl Query {
             && (self.date_from.is_empty() || (!day.is_empty() && day.as_str() >= self.date_from.as_str()))
             && (self.date_to.is_empty() || (!day.is_empty() && day.as_str() <= self.date_to.as_str()))
             && (self.under.trim().is_empty() || path.starts_with(self.under.trim()))
+            && self.near_ok(e)
+    }
+
+    fn near_ok(&self, e: &Entry) -> bool {
+        let Some((a, b)) = self.near.split_once(',') else { return true };
+        let (Ok(lat), Ok(lon)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) else { return true };
+        e.gps.is_some_and(|g| crate::geo::distance_km((lat, lon), g) <= self.radius_km.max(0.01))
     }
 }
 

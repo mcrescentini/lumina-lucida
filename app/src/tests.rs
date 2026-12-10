@@ -167,7 +167,7 @@ fn template_with_variables_through_the_writer() {
         Edit { field: "keywords".into(), mode: Mode::Append, text: "evento, Luoghi|Italia|Roma".into() },
         Edit { field: "city".into(), mode: Mode::Replace, text: "Roma".into() },
     ];
-    w.send(Job { epoch: 1, targets: item.write_targets(), change: Change { rating: Some(3), ..Default::default() }, iptc: edits, item: Some(item), seq: 12 });
+    w.send(Job { epoch: 1, targets: item.write_targets(), change: Change { rating: Some(3), ..Default::default() }, iptc: edits, item: Some(item), seq: 12, date: None, gps: None });
     match w.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
         Outcome::Saved => {}
         Outcome::Failed { err, path, .. } => panic!("{}: {err}", path.display()),
@@ -198,4 +198,21 @@ fn peaking_and_clipping_overlays() {
     assert!(count(&s.peaking) > 10 * count(&f.peaking).max(1), "sharp {} soft {}", count(&s.peaking), count(&f.peaking));
     assert!(count(&s.clipping) > 1000, "checkerboard has pure white and black");
     assert_eq!(s.histogram[3].iter().map(|&v| u64::from(v)).sum::<u64>(), 800 * 600);
+}
+
+#[test]
+fn date_and_gps_written_and_read_back() {
+    use crate::writer::{Change, Job, Outcome, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x.arw"), b"raw").unwrap();
+    let item = catalog::scan(dir.path()).unwrap().items.remove(0);
+    let w = Writer::new(egui::Context::default());
+    let g = crate::geo::Gps { lat: 45.4642, lon: 9.19, dir: None };
+    w.send(Job { epoch: 1, targets: item.write_targets(), change: Change::default(), iptc: Vec::new(), item: None, seq: 0, date: Some("2025:06:11 16:05:00".into()), gps: Some(Some(g)) });
+    assert!(matches!(w.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Outcome::Saved));
+    let item = catalog::scan(dir.path()).unwrap().items.remove(0);
+    let s = meta::read_scan(&item);
+    assert_eq!(s.date.as_deref(), Some("2025:06:11 16:05:00"));
+    let got = s.gps.unwrap();
+    assert!((got.lat - 45.4642).abs() < 1e-6 && (got.lon - 9.19).abs() < 1e-6);
 }

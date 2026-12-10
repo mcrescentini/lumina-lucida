@@ -26,7 +26,7 @@ struct Job {
 pub enum Done {
     Thumb { epoch: u64, idx: usize, data: ThumbData },
     Full { epoch: u64, idx: usize, data: Box<FullData> },
-    Meta { epoch: u64, idx: usize, meta: Meta, date: Option<String> },
+    Meta { epoch: u64, idx: usize, meta: Meta, date: Option<String>, gps: Option<crate::geo::Gps> },
     Failed { epoch: u64, idx: usize, kind: Kind, err: String },
 }
 
@@ -110,8 +110,8 @@ impl Loader {
                 if q.0.lock().map(|q| q.epoch != epoch).unwrap_or(true) {
                     return;
                 }
-                let (meta, date) = meta::read_item_full(item);
-                if (meta != Meta::default() || date.is_some()) && tx.send(Done::Meta { epoch, idx, meta, date }).is_err() {
+                let meta::Scanned { meta, date, gps } = meta::read_scan(item);
+                if (meta != Meta::default() || date.is_some() || gps.is_some()) && tx.send(Done::Meta { epoch, idx, meta, date, gps }).is_err() {
                     return;
                 }
                 if idx % 64 == 0 {

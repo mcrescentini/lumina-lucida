@@ -22,6 +22,13 @@ pub struct Prop {
 pub const RATING: Prop = Prop { ns: NS_XMP, prefix: "xmp", name: "Rating" };
 pub const LABEL: Prop = Prop { ns: NS_XMP, prefix: "xmp", name: "Label" };
 pub const ORIENTATION: Prop = Prop { ns: "http://ns.adobe.com/tiff/1.0/", prefix: "tiff", name: "Orientation" };
+pub const NS_EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+pub const DATE_ORIGINAL: Prop = Prop { ns: NS_EXIF, prefix: "exif", name: "DateTimeOriginal" };
+pub const CREATE_DATE: Prop = Prop { ns: NS_XMP, prefix: "xmp", name: "CreateDate" };
+pub const PS_DATE_CREATED: Prop = Prop { ns: "http://ns.adobe.com/photoshop/1.0/", prefix: "photoshop", name: "DateCreated" };
+pub const GPS_LAT: Prop = Prop { ns: NS_EXIF, prefix: "exif", name: "GPSLatitude" };
+pub const GPS_LON: Prop = Prop { ns: NS_EXIF, prefix: "exif", name: "GPSLongitude" };
+pub const GPS_VERSION: Prop = Prop { ns: NS_EXIF, prefix: "exif", name: "GPSVersionID" };
 pub const TAGGED: Prop = Prop { ns: NS_PM, prefix: "photomechanic", name: "Tagged" };
 
 /// A new, empty `x:xmpmeta` element with one `rdf:Description`.

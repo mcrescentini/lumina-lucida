@@ -103,12 +103,12 @@ fn today() -> String {
     // Days since 1970 → civil date (no time zone database needed: UTC).
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let days = secs.div_euclid(86_400);
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = civil(days);
     format!("{y:04}:{m:02}:{d:02} 00:00:00")
 }
 
 /// Howard Hinnant's algorithm.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+pub fn civil(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(expand("{date:%d %B %Y}", &ctx), "11 giugno 2025");
         assert_eq!(expand("img_{seq:4}_{filename:1-8}", &ctx), "img_0007_DSCF0204");
         assert_eq!(expand("{unknown} {", &ctx), "{unknown} {");
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_432), (2025, 12, 10));
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_432), (2025, 12, 10));
     }
 }

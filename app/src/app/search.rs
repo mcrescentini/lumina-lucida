@@ -215,6 +215,12 @@ impl App {
                 ui.label("Dentro la cartella");
                 ui.text_edit_singleline(&mut q.under);
                 ui.end_row();
+                ui.label("Vicino a (lat, lon)");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut q.near).hint_text("45.46, 9.19").desired_width(140.0));
+                    ui.add(egui::DragValue::new(&mut q.radius_km).range(0.0..=20000.0).suffix(" km"));
+                });
+                ui.end_row();
             });
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new("Cerca").fill(theme::ACCENT)).clicked() {

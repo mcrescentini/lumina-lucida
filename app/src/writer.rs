@@ -67,6 +67,39 @@ pub struct Job {
     pub item: Option<Item>,
     /// 1-based position in the batch, for `{seq}`.
     pub seq: usize,
+    /// New capture time (`YYYY:MM:DD HH:MM:SS`).
+    pub date: Option<String>,
+    /// New GPS position (`Some(None)` removes it).
+    pub gps: Option<Option<crate::geo::Gps>>,
+}
+
+/// XMP date (ISO 8601, no zone) from an EXIF style date.
+pub fn exif_to_iso(d: &str) -> String {
+    let (day, time) = d.split_once(' ').unwrap_or((d, "00:00:00"));
+    format!("{}T{time}", day.replace(':', "-"))
+}
+
+fn apply_extra(mut x: String, date: &Option<String>, gps: &Option<Option<crate::geo::Gps>>) -> Result<String, String> {
+    if let Some(d) = date {
+        let iso = exif_to_iso(d);
+        for p in [xmp::DATE_ORIGINAL, xmp::CREATE_DATE, xmp::PS_DATE_CREATED] {
+            x = xmp::set(&x, p, Some(&iso))?;
+        }
+    }
+    match gps {
+        Some(Some(g)) => {
+            x = xmp::set(&x, xmp::GPS_LAT, Some(&crate::geo::format_xmp_coord(g.lat, true)))?;
+            x = xmp::set(&x, xmp::GPS_LON, Some(&crate::geo::format_xmp_coord(g.lon, false)))?;
+            x = xmp::set(&x, xmp::GPS_VERSION, Some("2.2.0.0"))?;
+        }
+        Some(None) => {
+            for p in [xmp::GPS_LAT, xmp::GPS_LON, xmp::GPS_VERSION] {
+                x = xmp::set(&x, p, None)?;
+            }
+        }
+        None => {}
+    }
+    Ok(x)
 }
 
 pub enum Outcome {
@@ -95,9 +128,18 @@ impl Writer {
                         }
                         _ => job.iptc.clone(),
                     };
-                    let apply = |x: String| -> Result<String, String> { crate::iptc::apply_edits(job.change.apply_xmp(x)?, &edits) };
+                    let apply = |x: String| -> Result<String, String> { apply_extra(crate::iptc::apply_edits(job.change.apply_xmp(x)?, &edits)?, &job.date, &job.gps) };
                     for t in &job.targets {
+                        // The capture time before the change, to patch it in a JPEG's EXIF.
+                        let old_date = job.date.as_ref().filter(|_| catalog::is_jpeg(t)).and_then(|_| std::fs::read(t).ok()).and_then(|b| meta::capture_date(&b));
                         let mut res = write_with(t, &apply);
+                        if res.is_ok()
+                            && let (Some(new), Some(old)) = (&job.date, &old_date)
+                            && let Ok(bytes) = std::fs::read(t)
+                            && let Some(out) = jpegmeta::patch_exif_dates(&bytes, old, new)
+                        {
+                            res = atomic_write(t, &out);
+                        }
                         // A JPEG's EXIF orientation is patched too, so every viewer agrees.
                         if res.is_ok()
                             && let Some(o) = job.change.orientation
@@ -120,6 +162,11 @@ impl Writer {
             })
             .expect("spawn writer");
         Self { tx, rx }
+    }
+
+    /// A handle for background threads that queue writes themselves.
+    pub fn sender(&self) -> Sender<Job> {
+        self.tx.clone()
     }
 
     pub fn send(&self, job: Job) {

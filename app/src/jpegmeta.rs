@@ -152,6 +152,26 @@ pub fn patch_exif_orientation(b: &[u8], value: u8) -> Option<Vec<u8>> {
     None
 }
 
+/// Replaces every occurrence of the 19-byte EXIF date `old` with `new` inside the EXIF segment
+/// (DateTimeOriginal, DateTimeDigitized, DateTime): same length, nothing moves.
+pub fn patch_exif_dates(b: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
+    if old.len() != 19 || new.len() != 19 || old == new {
+        return None;
+    }
+    let (segs, _) = segments(b).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE1 && b[s.payload.clone()].starts_with(b"Exif\0\0"))?;
+    let mut out = b.to_vec();
+    let mut found = false;
+    let mut from = s.payload.start;
+    while let Some(pos) = memchr::memmem::find(&out[from..s.payload.end], old.as_bytes()) {
+        let at = from + pos;
+        out[at..at + 19].copy_from_slice(new.as_bytes());
+        found = true;
+        from = at + 19;
+    }
+    found.then_some(out)
+}
+
 /// EXIF orientation after rotating the displayed image 90° clockwise / counter-clockwise.
 pub fn rotate_orientation(o: u8, clockwise: bool) -> u8 {
     const CW: [u8; 9] = [6, 6, 7, 8, 5, 2, 3, 4, 1];

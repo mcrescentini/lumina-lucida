@@ -140,6 +140,8 @@ impl App {
                 iptc: Vec::new(),
                 item: None,
                 seq: 0,
+                date: None,
+                gps: None,
             });
             entry.push((idx, before, after));
         }

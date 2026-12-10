@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod dupes;
 mod files;
+mod map;
 mod metaui;
 mod search;
 mod view;
@@ -170,6 +171,7 @@ pub struct App {
     epoch: u64,
     metas: HashMap<usize, Meta>,
     dates: HashMap<usize, String>,
+    gps: HashMap<usize, crate::geo::Gps>,
     writer: Writer,
     pending_writes: usize,
     undo: Vec<Action>,
@@ -190,6 +192,7 @@ pub struct App {
     quick: String,
     search: search::SearchUi,
     dupes: dupes::DupesUi,
+    map: map::MapUi,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -232,6 +235,7 @@ impl App {
             epoch: 0,
             metas: HashMap::new(),
             dates: HashMap::new(),
+            gps: HashMap::new(),
             writer: Writer::new(cc.egui_ctx.clone()),
             pending_writes: 0,
             undo: Vec::new(),
@@ -252,6 +256,7 @@ impl App {
             quick: String::new(),
             search: search::SearchUi::default(),
             dupes: dupes::DupesUi::default(),
+            map: map::MapUi::new(cc.egui_ctx.clone()),
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -317,6 +322,7 @@ impl App {
         self.failed.clear();
         self.metas.clear();
         self.dates.clear();
+        self.gps.clear();
         self.metaui.invalidate();
         self.haystack.clear();
         // Item indices change: metadata undo no longer applies, file operations still do.
@@ -421,7 +427,10 @@ impl App {
             match done {
                 Done::Thumb { epoch, idx, data } if epoch == self.epoch => self.add_thumb(ctx, idx, data),
                 Done::Full { epoch, idx, data } if epoch == self.epoch => self.add_full(ctx, idx, *data),
-                Done::Meta { epoch, idx, meta, date } if epoch == self.epoch => {
+                Done::Meta { epoch, idx, meta, date, gps } if epoch == self.epoch => {
+                    if let Some(g) = gps {
+                        self.gps.insert(idx, g);
+                    }
                     // An edit made while the scan was running wins over what the scan read.
                     self.metas.entry(idx).or_insert(meta);
                     if let Some(d) = date {
@@ -468,9 +477,13 @@ impl App {
         }
     }
 
+    fn writer_handle(&self) -> crossbeam_channel::Sender<Job> {
+        self.writer.sender()
+    }
+
     fn write(&mut self, idx: usize, change: Change) {
         self.pending_writes += 1;
-        self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change, iptc: Vec::new(), item: None, seq: 0 });
+        self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change, iptc: Vec::new(), item: None, seq: 0, date: None, gps: None });
     }
 
     fn apply_change(&mut self, change: Change) {
@@ -983,6 +996,7 @@ impl App {
             metaui::RightTab::Info => self.info_panel(ui),
             metaui::RightTab::Metadata => self.metadata_tab(ui),
             metaui::RightTab::Keywords => self.keywords_tab(ui),
+            metaui::RightTab::Map => self.map_tab(ui),
         }
     }
 
@@ -1376,6 +1390,7 @@ impl eframe::App for App {
         self.poll_index();
         self.search_window(&ctx);
         self.dupes_window(&ctx);
+        self.geo_windows(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));

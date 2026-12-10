@@ -7,6 +7,7 @@ mod codes;
 mod decode;
 mod index;
 mod fileops;
+mod geo;
 mod ingest;
 mod iptc;
 mod jpegmeta;

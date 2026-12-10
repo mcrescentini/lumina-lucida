@@ -19,6 +19,7 @@ pub enum RightTab {
     Info,
     Metadata,
     Keywords,
+    Map,
 }
 
 pub type Loaded = (u64, usize, BTreeMap<&'static str, Value>);
@@ -140,7 +141,7 @@ impl App {
         for (n, idx) in targets.iter().copied().enumerate() {
             self.pending_writes += 1;
             let item = self.items[idx].clone();
-            self.writer.send(Job { epoch: self.epoch, targets: item.write_targets(), change: Change::default(), iptc: edits.clone(), item: Some(item), seq: n + 1 });
+            self.writer.send(Job { epoch: self.epoch, targets: item.write_targets(), change: Change::default(), iptc: edits.clone(), item: Some(item), seq: n + 1, date: None, gps: None });
         }
         // The editor reloads from disk once the writer has finished (see `poll`).
         self.metaui.dirty.clear();
@@ -436,7 +437,7 @@ impl App {
 
     pub(super) fn right_tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, "Metadati"), (RightTab::Keywords, "Keyword")] {
+            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, "Metadati"), (RightTab::Keywords, "Keyword"), (RightTab::Map, "Mappa")] {
                 if ui.selectable_label(self.metaui.tab == t, name).clicked() {
                     self.metaui.tab = t;
                 }
