@@ -16,6 +16,7 @@ use crate::loader::{Done, Kind, Loader};
 use crate::meta::{Label, Meta};
 use crate::paint;
 use crate::theme;
+use crate::writer::{Change, Job, Outcome, Writer};
 
 const MAX_THUMBS: usize = 3000;
 const MAX_RECENT: usize = 12;
@@ -27,11 +28,58 @@ struct Prefs {
     thumb_size: f32,
     show_info: bool,
     show_folders: bool,
+    auto_advance: bool,
+    sort: Sort,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Sort {
+    Name,
+    Captured,
+    Modified,
+    Rating,
+    Label,
+}
+
+impl Sort {
+    const ALL: [Sort; 5] = [Sort::Name, Sort::Captured, Sort::Modified, Sort::Rating, Sort::Label];
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Name => "Nome",
+            Sort::Captured => "Data scatto",
+            Sort::Modified => "Data file",
+            Sort::Rating => "Stelle",
+            Sort::Label => "Etichetta",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KindFilter {
+    All,
+    Raw,
+    Jpeg,
+    Pairs,
+}
+
+impl KindFilter {
+    const ALL: [KindFilter; 4] = [KindFilter::All, KindFilter::Raw, KindFilter::Jpeg, KindFilter::Pairs];
+    fn label(self) -> &'static str {
+        match self {
+            KindFilter::All => "Tutti i file",
+            KindFilter::Raw => "Con RAW",
+            KindFilter::Jpeg => "Con JPEG",
+            KindFilter::Pairs => "Coppie RAW+JPEG",
+        }
+    }
+}
+
+/// One undoable edit: for each item, the metadata before and after.
+type UndoEntry = Vec<(usize, Meta, Meta)>;
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true }
+        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true, auto_advance: false, sort: Sort::Name }
     }
 }
 
@@ -76,6 +124,11 @@ pub struct App {
     anchor: Option<usize>,
     epoch: u64,
     metas: HashMap<usize, Meta>,
+    dates: HashMap<usize, String>,
+    writer: Writer,
+    pending_writes: usize,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -89,6 +142,8 @@ pub struct App {
     shown_item: Option<usize>,
     min_rating: i8,
     label_filter: Option<Label>,
+    tag_filter: bool,
+    kind_filter: KindFilter,
     scroll_grid: bool,
     scroll_strip: bool,
     grid_cols: usize,
@@ -112,6 +167,11 @@ impl App {
             anchor: None,
             epoch: 0,
             metas: HashMap::new(),
+            dates: HashMap::new(),
+            writer: Writer::new(cc.egui_ctx.clone()),
+            pending_writes: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -125,6 +185,8 @@ impl App {
             shown_item: None,
             min_rating: 0,
             label_filter: None,
+            tag_filter: false,
+            kind_filter: KindFilter::All,
             scroll_grid: false,
             scroll_strip: false,
             grid_cols: 1,
@@ -165,6 +227,9 @@ impl App {
         self.full_req.clear();
         self.failed.clear();
         self.metas.clear();
+        self.dates.clear();
+        self.undo.clear();
+        self.redo.clear();
         self.selection.clear();
         self.anchor = None;
         self.items = scan.items;
@@ -197,17 +262,33 @@ impl App {
     fn passes_filter(&self, idx: usize) -> bool {
         let m = self.metas.get(&idx).copied().unwrap_or_default();
         let rating_ok = if self.min_rating < 0 { m.rating < 0 } else { m.rating >= self.min_rating };
-        rating_ok && self.label_filter.is_none_or(|l| m.label == Some(l))
+        let it = &self.items[idx];
+        let kind_ok = match self.kind_filter {
+            KindFilter::All => true,
+            KindFilter::Raw => it.raw.is_some(),
+            KindFilter::Jpeg => it.jpeg.is_some(),
+            KindFilter::Pairs => it.raw.is_some() && it.jpeg.is_some(),
+        };
+        rating_ok && kind_ok && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
     }
 
     fn filter_active(&self) -> bool {
-        self.min_rating != 0 || self.label_filter.is_some()
+        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All
     }
 
     /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
     fn rebuild_view(&mut self) {
         let current = self.current();
-        self.view = (0..self.items.len()).filter(|&i| self.passes_filter(i)).collect();
+        let mut view: Vec<usize> = (0..self.items.len()).filter(|&i| self.passes_filter(i)).collect();
+        let meta = |i: &usize| self.metas.get(i).copied().unwrap_or_default();
+        match self.prefs.sort {
+            Sort::Name => {}
+            Sort::Captured => view.sort_by(|a, b| self.dates.get(a).cmp(&self.dates.get(b)).then(a.cmp(b))),
+            Sort::Modified => view.sort_by(|a, b| self.items[*a].modified.cmp(&self.items[*b].modified).then(a.cmp(b))),
+            Sort::Rating => view.sort_by(|a, b| meta(b).rating.cmp(&meta(a).rating).then(a.cmp(b))),
+            Sort::Label => view.sort_by_key(|i| (meta(i).label.map_or(99, |l| l as u8), *i)),
+        }
+        self.view = view;
         self.cursor = current.and_then(|c| self.view.iter().position(|&i| i == c)).unwrap_or(0).min(self.view.len().saturating_sub(1));
     }
 
@@ -249,8 +330,12 @@ impl App {
             match done {
                 Done::Thumb { epoch, idx, data } if epoch == self.epoch => self.add_thumb(ctx, idx, data),
                 Done::Full { epoch, idx, data } if epoch == self.epoch => self.add_full(ctx, idx, *data),
-                Done::Meta { epoch, idx, meta } if epoch == self.epoch => {
-                    self.metas.insert(idx, meta);
+                Done::Meta { epoch, idx, meta, date } if epoch == self.epoch => {
+                    // An edit made while the scan was running wins over what the scan read.
+                    self.metas.entry(idx).or_insert(meta);
+                    if let Some(d) = date {
+                        self.dates.insert(idx, d);
+                    }
                     meta_changed = true;
                 }
                 Done::Failed { epoch, idx, kind, err } if epoch == self.epoch => {
@@ -264,9 +349,92 @@ impl App {
                 _ => {}
             }
         }
-        if meta_changed && self.filter_active() {
+        while let Ok(o) = self.writer.rx.try_recv() {
+            self.pending_writes = self.pending_writes.saturating_sub(1);
+            if let Outcome::Failed { epoch, path, err, .. } = o
+                && epoch == self.epoch
+            {
+                self.status = format!("Errore salvataggio {}: {err}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+        }
+        if meta_changed && (self.filter_active() || self.prefs.sort != Sort::Name) {
             self.rebuild_view();
         }
+    }
+
+    // ----- metadata edits ---------------------------------------------------------------------
+
+    /// Items an edit applies to: the selection when the cursor is inside a multiple selection,
+    /// otherwise the item under the cursor.
+    fn edit_targets(&self) -> Vec<usize> {
+        match self.current() {
+            Some(c) if self.selection.len() > 1 && self.selection.contains(&c) => self.selection.iter().copied().collect(),
+            Some(c) => vec![c],
+            None => Vec::new(),
+        }
+    }
+
+    fn write(&mut self, idx: usize, change: Change) {
+        self.pending_writes += 1;
+        self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change });
+    }
+
+    fn apply_change(&mut self, change: Change) {
+        let targets = self.edit_targets();
+        let mut entry: UndoEntry = Vec::new();
+        for idx in targets.iter().copied() {
+            let before = self.metas.get(&idx).copied().unwrap_or_default();
+            let after = change.applied(before);
+            if before == after {
+                continue;
+            }
+            self.metas.insert(idx, after);
+            self.write(idx, change);
+            entry.push((idx, before, after));
+        }
+        if entry.is_empty() {
+            return;
+        }
+        self.undo.push(entry);
+        self.redo.clear();
+        let n = targets.len();
+        if self.filter_active() || matches!(self.prefs.sort, Sort::Rating | Sort::Label) {
+            self.rebuild_view();
+        }
+        if self.prefs.auto_advance && n == 1 {
+            self.move_cursor(self.cursor as isize + 1, false);
+        }
+        self.status = if n > 1 { format!("{n} foto aggiornate") } else { String::new() };
+    }
+
+    fn undo_redo(&mut self, undo: bool) {
+        let Some(entry) = (if undo { self.undo.pop() } else { self.redo.pop() }) else { return };
+        for &(idx, before, after) in &entry {
+            let m = if undo { before } else { after };
+            self.metas.insert(idx, m);
+            self.write(idx, Change::full(m));
+        }
+        self.status = format!("{} {} foto", if undo { "Annullato su" } else { "Ripristinato su" }, entry.len());
+        if undo { self.redo.push(entry) } else { self.undo.push(entry) }
+        if self.filter_active() {
+            self.rebuild_view();
+        }
+    }
+
+    fn set_rating(&mut self, r: i8) {
+        self.apply_change(Change { rating: Some(r), ..Default::default() });
+    }
+
+    /// Pressing the label of the current photo again removes it.
+    fn toggle_label(&mut self, l: Label) {
+        let cur = self.current().and_then(|c| self.metas.get(&c)).and_then(|m| m.label);
+        let v = if cur == Some(l) { None } else { Some(l) };
+        self.apply_change(Change { label: Some(v), ..Default::default() });
+    }
+
+    fn toggle_tag(&mut self) {
+        let cur = self.current().and_then(|c| self.metas.get(&c)).is_some_and(|m| m.tagged);
+        self.apply_change(Change { tagged: Some(!cur), ..Default::default() });
     }
 
     fn add_thumb(&mut self, ctx: &egui::Context, idx: usize, data: ThumbData) {
@@ -354,6 +522,36 @@ impl App {
             self.selection = self.view.iter().copied().collect();
             return;
         }
+        if cmd && pressed(Key::D) {
+            self.select_only_cursor();
+            return;
+        }
+        if cmd && pressed(Key::Z) {
+            self.undo_redo(!shift);
+            return;
+        }
+        if cmd {
+            return;
+        }
+        for (k, r) in [(Key::Num0, 0i8), (Key::Num1, 1), (Key::Num2, 2), (Key::Num3, 3), (Key::Num4, 4), (Key::Num5, 5)] {
+            if pressed(k) {
+                self.set_rating(r);
+            }
+        }
+        if pressed(Key::X) {
+            self.set_rating(-1);
+        }
+        if pressed(Key::U) {
+            self.set_rating(0);
+        }
+        for (k, l) in [(Key::Num6, Label::Red), (Key::Num7, Label::Yellow), (Key::Num8, Label::Green), (Key::Num9, Label::Blue)] {
+            if pressed(k) {
+                self.toggle_label(if shift && l == Label::Blue { Label::Purple } else { l });
+            }
+        }
+        if pressed(Key::T) {
+            self.toggle_tag();
+        }
         let c = self.cursor as isize;
         let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };
         let page = if self.mode == Mode::Grid { cols * ((self.grid_view_h / (self.prefs.thumb_size + 42.0)).floor() as isize).max(1) } else { 10 };
@@ -438,8 +636,15 @@ impl App {
             ui.separator();
             ui.label("Stelle:");
             let mut changed = false;
+            let mut counts = [0usize; 7];
+            for i in 0..self.items.len() {
+                let r = self.metas.get(&i).map_or(0, |m| m.rating);
+                counts[(r + 1).clamp(0, 6) as usize] += 1;
+            }
+            let at_least = |r: i8| counts[(r + 1) as usize..].iter().sum::<usize>();
             for (v, txt) in [(0i8, "Tutte"), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, "Scartate")] {
-                if ui.selectable_label(self.min_rating == v, txt).clicked() {
+                let n = if v < 0 { counts[0] } else if v == 0 { self.items.len() } else { at_least(v) };
+                if ui.selectable_label(self.min_rating == v, txt).on_hover_text(format!("{n} foto")).clicked() {
                     self.min_rating = v;
                     changed = true;
                 }
@@ -458,11 +663,34 @@ impl App {
                     changed = true;
                 }
             }
+            if ui.selectable_label(self.tag_filter, "Tag").on_hover_text("Solo foto con tag").clicked() {
+                self.tag_filter = !self.tag_filter;
+                changed = true;
+            }
+            let kind = self.kind_filter;
+            egui::ComboBox::from_id_salt("kind").selected_text(kind.label()).show_ui(ui, |ui| {
+                for k in KindFilter::ALL {
+                    ui.selectable_value(&mut self.kind_filter, k, k.label());
+                }
+            });
+            changed |= kind != self.kind_filter;
             if changed {
                 self.rebuild_view();
                 self.select_only_cursor();
                 self.scroll_grid = true;
             }
+            ui.separator();
+            let before = self.prefs.sort;
+            egui::ComboBox::from_id_salt("sort").selected_text(format!("Ordina: {}", self.prefs.sort.label())).show_ui(ui, |ui| {
+                for s in Sort::ALL {
+                    ui.selectable_value(&mut self.prefs.sort, s, s.label());
+                }
+            });
+            if before != self.prefs.sort {
+                self.rebuild_view();
+                self.scroll_grid = true;
+            }
+            ui.checkbox(&mut self.prefs.auto_advance, "Avanza").on_hover_text("Dopo stella/etichetta passa alla foto successiva");
             if self.mode == Mode::Grid {
                 ui.separator();
                 ui.add(egui::Slider::new(&mut self.prefs.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Dimensione miniature");
@@ -480,6 +708,9 @@ impl App {
             }
             if self.mode == Mode::Viewer {
                 s += &format!(" · zoom {:.0}%", self.shown_scale * ui.ctx().pixels_per_point() * 100.0);
+            }
+            if self.pending_writes > 0 {
+                s += &format!(" · salvataggio {}", self.pending_writes);
             }
             let loading = self.thumb_req.len() + self.full_req.len();
             if loading > 0 {
@@ -539,22 +770,46 @@ impl App {
         };
         let item = self.items[idx].clone();
         let meta = self.metas.get(&idx).copied().unwrap_or_default();
+        let mut action: Option<Change> = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(&item.name).strong().size(14.0));
             ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("VALUTAZIONE").small().color(theme::TEXT_DIM));
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+            let stars = paint::stars(ui.painter(), rect.left_center() + vec2(2.0, 0.0), 8.0, meta.rating.max(0), theme::STAR, theme::TEXT_DIM, true);
             if meta.rating < 0 {
-                ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, "Scartata", FontId::proportional(13.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
-            } else {
-                paint::stars(ui.painter(), rect.left_center(), 7.0, meta.rating, theme::STAR, theme::TEXT_DIM, true);
+                ui.painter().text(pos2(stars[4].right() + 12.0, rect.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(12.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
             }
-            if let Some(l) = meta.label {
-                let c = pos2(rect.right() - 60.0, rect.center().y);
-                ui.painter().circle_filled(c, 6.0, l.color());
-                ui.painter().text(c + vec2(10.0, 0.0), Align2::LEFT_CENTER, l.italian(), FontId::proportional(12.0), theme::TEXT);
+            if resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some(n) = stars.iter().position(|r| r.contains(p))
+            {
+                let n = n as i8 + 1;
+                action = Some(Change { rating: Some(if meta.rating == n { 0 } else { n }), ..Default::default() });
             }
+            ui.horizontal(|ui| {
+                if ui.selectable_label(meta.rating < 0, "Scarta (X)").clicked() {
+                    action = Some(Change { rating: Some(if meta.rating < 0 { 0 } else { -1 }), ..Default::default() });
+                }
+                let mut tagged = meta.tagged;
+                if ui.checkbox(&mut tagged, "Tag (T)").changed() {
+                    action = Some(Change { tagged: Some(tagged), ..Default::default() });
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("ETICHETTA").small().color(theme::TEXT_DIM));
+            ui.horizontal_wrapped(|ui| {
+                for l in Label::ALL {
+                    let on = meta.label == Some(l);
+                    let text = egui::RichText::new(l.italian()).color(if on { Color32::BLACK } else { theme::TEXT });
+                    let b = egui::Button::new(text).fill(if on { l.color() } else { theme::FIELD }).stroke(Stroke::new(1.0, l.color()));
+                    if ui.add(b).clicked() {
+                        action = Some(Change { label: Some(if on { None } else { Some(l) }), ..Default::default() });
+                    }
+                }
+            });
             ui.add_space(10.0);
             ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM));
             egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
@@ -581,6 +836,9 @@ impl App {
                 ui.colored_label(Color32::from_rgb(0xE5, 0x48, 0x4D), err);
             }
         });
+        if let Some(c) = action {
+            self.apply_change(c);
+        }
     }
 
     // ----- grid -------------------------------------------------------------------------------
@@ -705,6 +963,12 @@ impl App {
         }
         if let Some(l) = meta.label {
             p.circle_filled(pos2(rect.right() - 12.0, row_y), 5.0, l.color());
+        }
+        if meta.tagged {
+            let r = Rect::from_center_size(pos2(rect.right() - 28.0, row_y), vec2(9.0, 9.0));
+            p.rect_filled(r, CornerRadius::same(2), theme::ACCENT);
+            p.line_segment([r.left_center() + vec2(1.5, 0.0), r.center_bottom() + vec2(0.0, -2.0)], Stroke::new(1.5, Color32::WHITE));
+            p.line_segment([r.center_bottom() + vec2(0.0, -2.0), r.right_top() + vec2(-1.5, 2.0)], Stroke::new(1.5, Color32::WHITE));
         }
     }
 

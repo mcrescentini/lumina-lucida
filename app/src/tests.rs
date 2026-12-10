@@ -47,7 +47,7 @@ fn reads_rating_from_sidecar_before_embedded() {
     std::fs::write(dir.path().join("a.xmp"), "<x:xmpmeta><rdf:Description xmp:Rating=\"5\" xmp:Label=\"Blue\"/></x:xmpmeta>").unwrap();
     std::fs::write(dir.path().join("b.jpg"), b"\xFF\xD8<x:xmpmeta xmp:Rating=\"2\"></x:xmpmeta>").unwrap();
     let scan = catalog::scan(dir.path()).unwrap();
-    assert_eq!(meta::read_item(&scan.items[0]), meta::Meta { rating: 5, label: Some(meta::Label::Blue) });
+    assert_eq!(meta::read_item(&scan.items[0]), meta::Meta { rating: 5, label: Some(meta::Label::Blue), tagged: false });
     assert_eq!(meta::read_item(&scan.items[1]).rating, 2);
 }
 
@@ -80,5 +80,73 @@ fn corpus_raw_previews() {
             full.exif.len(),
         );
         assert!(thumb.image.size[0] > 0 && full.size[0] >= 1000, "{}: preview too small", p.display());
+    }
+}
+
+#[test]
+fn writes_rating_label_tag_into_jpeg_and_sidecar() {
+    use crate::writer::{Change, write_target};
+    let dir = tempfile::tempdir().unwrap();
+    let jpg = dir.path().join("pair.jpg");
+    write_jpeg(&jpg, 640, 480);
+    std::fs::write(dir.path().join("pair.arw"), b"raw").unwrap();
+    let before = decode::full(&jpg).unwrap().screen;
+    let scan = catalog::scan(dir.path()).unwrap();
+    let item = &scan.items[0];
+    let change = Change { rating: Some(4), label: Some(Some(meta::Label::Yellow)), tagged: Some(true) };
+    for t in item.write_targets() {
+        write_target(&t, &change).unwrap();
+    }
+    // The sidecar now exists; rescan so the item knows it.
+    let scan = catalog::scan(dir.path()).unwrap();
+    let m = meta::read_item(&scan.items[0]);
+    assert_eq!(m, meta::Meta { rating: 4, label: Some(meta::Label::Yellow), tagged: true });
+    // The JPEG carries the same values, and its pixels are unchanged.
+    let bytes = std::fs::read(&jpg).unwrap();
+    let x = crate::jpegmeta::read_xmp(&bytes).unwrap();
+    assert_eq!(meta::parse_xmp(x).unwrap().rating, 4);
+    assert_eq!(decode::full(&jpg).unwrap().screen.pixels, before.pixels);
+    // Second edit changes only what it names.
+    write_target(&jpg, &Change { rating: Some(1), ..Default::default() }).unwrap();
+    let x = crate::jpegmeta::read_xmp(&std::fs::read(&jpg).unwrap()).unwrap().to_string();
+    let m = meta::parse_xmp(&x).unwrap();
+    assert_eq!((m.rating, m.label, m.tagged), (1, Some(meta::Label::Yellow), true));
+    assert!(!dir.path().read_dir().unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains("lucida-tmp")));
+}
+
+#[test]
+fn sidecar_merge_keeps_foreign_properties() {
+    use crate::writer::{Change, write_target};
+    let dir = tempfile::tempdir().unwrap();
+    let side = dir.path().join("x.xmp");
+    let lr = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+1.00" crs:Temperature="5600"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+    std::fs::write(&side, lr).unwrap();
+    write_target(&side, &Change { rating: Some(5), ..Default::default() }).unwrap();
+    let out = std::fs::read_to_string(&side).unwrap();
+    assert!(out.starts_with("<?xpacket begin") && out.trim_end().ends_with("<?xpacket end=\"w\"?>"));
+    assert!(out.contains(r#"crs:Exposure2012="+1.00""#) && out.contains(r#"crs:Temperature="5600""#));
+    assert_eq!(meta::parse_xmp(&out).unwrap().rating, 5);
+}
+
+#[test]
+fn capture_date_from_corpus_files() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/corpus");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !catalog::is_raw(&p) {
+            continue;
+        }
+        let mut head = std::fs::read(&p).unwrap();
+        head.truncate(4 << 20);
+        let d = meta::capture_date(&head);
+        println!("{:<45} {:?}", p.file_name().unwrap().to_string_lossy(), d);
+        assert!(d.is_some(), "{}: no capture date in first 4 MB", p.display());
     }
 }

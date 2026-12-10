@@ -61,6 +61,8 @@ pub struct Meta {
     /// 0..=5, -1 = rejected.
     pub rating: i8,
     pub label: Option<Label>,
+    /// Photo Mechanic style binary tag (`photomechanic:Tagged`).
+    pub tagged: bool,
 }
 
 /// Locates an XMP packet inside arbitrary bytes.
@@ -103,10 +105,11 @@ pub fn xmp_value(xmp: &str, name: &str) -> Option<String> {
 pub fn parse_xmp(xmp: &str) -> Option<Meta> {
     let rating = xmp_value(xmp, "xmp:Rating").and_then(|v| v.parse::<f32>().ok()).map(|r| r.round().clamp(-1.0, 5.0) as i8);
     let label = xmp_value(xmp, "xmp:Label").and_then(|v| Label::parse(&v));
-    if rating.is_none() && label.is_none() {
+    let tagged = xmp_value(xmp, "photomechanic:Tagged").map(|v| v.eq_ignore_ascii_case("true"));
+    if rating.is_none() && label.is_none() && tagged.is_none() {
         return None;
     }
-    Some(Meta { rating: rating.unwrap_or(0), label })
+    Some(Meta { rating: rating.unwrap_or(0), label, tagged: tagged.unwrap_or(false) })
 }
 
 fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
@@ -117,24 +120,51 @@ fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
 }
 
 /// Rating and label for an item: sidecar XMP, then the JPEG's embedded XMP, then the RAW's.
+#[cfg(test)]
 pub fn read_item(item: &Item) -> Meta {
+    read_item_full(item).0
+}
+
+/// Rating/label plus the EXIF capture time (`YYYY:MM:DD HH:MM:SS`, sorts as text), read from the
+/// sidecar and the first bytes of the files only.
+pub fn read_item_full(item: &Item) -> (Meta, Option<String>) {
+    let mut meta = None;
     if let Some(s) = &item.sidecar
         && let Ok(text) = std::fs::read_to_string(s)
-        && let Some(m) = parse_xmp(&text)
     {
-        return m;
+        meta = parse_xmp(&text);
     }
+    let mut date = None;
     for p in [&item.jpeg, &item.other, &item.raw].into_iter().flatten() {
         // XMP sits in the first APP1 segments of a JPEG, and near the start of TIFF-based raws.
         let max = if catalog::is_raw(p) { 4 << 20 } else { 512 << 10 };
-        if let Some(head) = read_head(p, max)
-            && let Some(x) = find_xmp(&head)
-            && let Some(m) = parse_xmp(x)
-        {
-            return m;
+        let Some(head) = read_head(p, max) else { continue };
+        if meta.is_none() {
+            meta = find_xmp(&head).and_then(parse_xmp);
+        }
+        if date.is_none() {
+            date = capture_date(&head);
+        }
+        if meta.is_some() && date.is_some() {
+            break;
         }
     }
-    Meta::default()
+    (meta.unwrap_or_default(), date)
+}
+
+/// EXIF DateTimeOriginal from the start of a file (JPEG, TIFF-based RAW, or any file carrying an
+/// `Exif\0\0` block such as RAF and CR3 previews).
+pub fn capture_date(head: &[u8]) -> Option<String> {
+    let reader = exif::Reader::new();
+    let parsed = reader.read_from_container(&mut std::io::Cursor::new(head)).ok().or_else(|| {
+        let pos = memchr::memmem::find(head, b"Exif\0\0")?;
+        reader.read_raw(head[pos + 6..].to_vec()).ok()
+    })?;
+    let f = parsed.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY).or_else(|| parsed.get_field(exif::Tag::DateTime, exif::In::PRIMARY))?;
+    match &f.value {
+        exif::Value::Ascii(v) => v.first().and_then(|s| std::str::from_utf8(s).ok()).map(|s| s.trim().to_string()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -144,9 +174,9 @@ mod tests {
     #[test]
     fn attribute_and_element_forms() {
         let a = r#"<x:xmpmeta><rdf:Description xmp:Rating="4" xmp:Label="Green"/></x:xmpmeta>"#;
-        assert_eq!(parse_xmp(a), Some(Meta { rating: 4, label: Some(Label::Green) }));
+        assert_eq!(parse_xmp(a), Some(Meta { rating: 4, label: Some(Label::Green), tagged: false }));
         let b = "<x:xmpmeta><xmp:Rating>2</xmp:Rating><xmp:Label>Rosso</xmp:Label></x:xmpmeta>";
-        assert_eq!(parse_xmp(b), Some(Meta { rating: 2, label: Some(Label::Red) }));
+        assert_eq!(parse_xmp(b), Some(Meta { rating: 2, label: Some(Label::Red), tagged: false }));
         let c = r#"<x:xmpmeta><rdf:Description MicrosoftPhoto:Rating="80" xmp:Rating='-1'/></x:xmpmeta>"#;
         assert_eq!(parse_xmp(c).unwrap().rating, -1);
         assert_eq!(parse_xmp("<x:xmpmeta></x:xmpmeta>"), None);

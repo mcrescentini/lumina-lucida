@@ -27,7 +27,6 @@ pub fn is_jpeg(p: &Path) -> bool {
 pub struct Item {
     /// Name shown in the UI (file name of the displayed file).
     pub name: String,
-    #[allow(dead_code)] // used by metadata writing (phase 2)
     pub stem: String,
     pub dir: PathBuf,
     pub jpeg: Option<PathBuf>,
@@ -35,6 +34,8 @@ pub struct Item {
     pub other: Option<PathBuf>,
     /// Existing XMP sidecar, if any.
     pub sidecar: Option<PathBuf>,
+    /// Modification time of the displayed file.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 impl Item {
@@ -44,21 +45,19 @@ impl Item {
         self.jpeg.as_deref().or(self.raw.as_deref()).or(self.other.as_deref()).expect("item has at least one image")
     }
 
-    #[allow(dead_code)]
     /// Lightroom / Photo Mechanic convention: `IMG_0001.CR2` → `IMG_0001.xmp`.
     pub fn sidecar_path(&self) -> PathBuf {
         self.sidecar.clone().unwrap_or_else(|| self.dir.join(format!("{}.xmp", self.stem)))
     }
 
-    #[allow(dead_code)]
     /// Files that metadata edits are written to: the sidecar for a RAW, the file itself otherwise.
     pub fn write_targets(&self) -> Vec<PathBuf> {
         let mut v = Vec::new();
-        if self.raw.is_some() {
+        // RAW and formats we cannot write into yet (PNG, TIFF, WebP…) get a sidecar.
+        if self.raw.is_some() || self.other.is_some() {
             v.push(self.sidecar_path());
         }
         v.extend(self.jpeg.iter().cloned());
-        v.extend(self.other.iter().cloned());
         v
     }
 
@@ -136,6 +135,7 @@ pub fn scan(dir: &Path) -> io::Result<Scan> {
             raw: None,
             other: None,
             sidecar: None,
+            modified: None,
         });
         if is_xmp {
             item.sidecar = Some(path);
@@ -152,6 +152,7 @@ pub fn scan(dir: &Path) -> io::Result<Scan> {
         .filter(|i| i.jpeg.is_some() || i.raw.is_some() || i.other.is_some())
         .map(|mut i| {
             i.name = i.display().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            i.modified = std::fs::metadata(i.display()).and_then(|m| m.modified()).ok();
             i
         })
         .collect();

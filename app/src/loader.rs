@@ -26,7 +26,7 @@ struct Job {
 pub enum Done {
     Thumb { epoch: u64, idx: usize, data: ThumbData },
     Full { epoch: u64, idx: usize, data: Box<FullData> },
-    Meta { epoch: u64, idx: usize, meta: Meta },
+    Meta { epoch: u64, idx: usize, meta: Meta, date: Option<String> },
     Failed { epoch: u64, idx: usize, kind: Kind, err: String },
 }
 
@@ -109,8 +109,8 @@ impl Loader {
                 if q.0.lock().map(|q| q.epoch != epoch).unwrap_or(true) {
                     return;
                 }
-                let meta = meta::read_item(item);
-                if meta != Meta::default() && tx.send(Done::Meta { epoch, idx, meta }).is_err() {
+                let (meta, date) = meta::read_item_full(item);
+                if (meta != Meta::default() || date.is_some()) && tx.send(Done::Meta { epoch, idx, meta, date }).is_err() {
                     return;
                 }
                 if idx % 64 == 0 {

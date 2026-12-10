@@ -3,10 +3,13 @@
 mod app;
 mod catalog;
 mod decode;
+mod jpegmeta;
 mod loader;
 mod meta;
 mod paint;
 mod theme;
+mod writer;
+mod xmp;
 
 use std::path::PathBuf;
 
