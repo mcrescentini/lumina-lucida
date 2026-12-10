@@ -150,3 +150,37 @@ fn capture_date_from_corpus_files() {
         assert!(d.is_some(), "{}: no capture date in first 4 MB", p.display());
     }
 }
+
+#[test]
+fn template_with_variables_through_the_writer() {
+    use crate::iptc::{Edit, Mode};
+    use crate::writer::{Change, Job, Outcome, Writer};
+    let dir = tempfile::tempdir().unwrap();
+    write_jpeg(&dir.path().join("evento.jpg"), 320, 200);
+    std::fs::write(dir.path().join("evento.raf"), b"raw").unwrap();
+    let scan = catalog::scan(dir.path()).unwrap();
+    let item = scan.items[0].clone();
+    let w = Writer::new(egui::Context::default());
+    let edits = vec![
+        Edit { field: "title".into(), mode: Mode::Replace, text: "{name} n.{seq:3}".into() },
+        Edit { field: "creator".into(), mode: Mode::Replace, text: "Anna Rossi".into() },
+        Edit { field: "keywords".into(), mode: Mode::Append, text: "evento, Luoghi|Italia|Roma".into() },
+        Edit { field: "city".into(), mode: Mode::Replace, text: "Roma".into() },
+    ];
+    w.send(Job { epoch: 1, targets: item.write_targets(), change: Change { rating: Some(3), ..Default::default() }, iptc: edits, item: Some(item), seq: 12 });
+    match w.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+        Outcome::Saved => {}
+        Outcome::Failed { err, path, .. } => panic!("{}: {err}", path.display()),
+    }
+    let scan = catalog::scan(dir.path()).unwrap();
+    let all = crate::iptc::read_all(&scan.items[0]);
+    use crate::xmp::Value;
+    assert_eq!(all.get("title"), Some(&Value::LangAlt("evento n.012".into())));
+    assert_eq!(all.get("creator"), Some(&Value::Seq(vec!["Anna Rossi".into()])));
+    assert_eq!(all.get("keywords"), Some(&Value::Bag(vec!["evento".into(), "Roma".into()])));
+    assert_eq!(all.get("hier_keywords"), Some(&Value::Bag(vec!["Luoghi|Italia|Roma".into()])));
+    assert_eq!(meta::read_item(&scan.items[0]).rating, 3);
+    // The JPEG received the same metadata as the RAW's sidecar.
+    let jx = crate::jpegmeta::read_xmp(&std::fs::read(dir.path().join("evento.jpg")).unwrap()).unwrap().to_string();
+    assert_eq!(crate::xmp::get(&jx, crate::iptc::field("city").unwrap().prop), Some(Value::Text("Roma".into())));
+}

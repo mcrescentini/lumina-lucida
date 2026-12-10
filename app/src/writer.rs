@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use crate::meta::{Label, Meta};
-use crate::{catalog, jpegmeta, meta, xmp};
+use crate::catalog::Item;
+use crate::iptc::Edit;
+use crate::{catalog, jpegmeta, meta, vars, xmp};
 
 /// Fields to change; `None` leaves a field as it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +55,11 @@ pub struct Job {
     pub epoch: u64,
     pub targets: Vec<PathBuf>,
     pub change: Change,
+    /// IPTC field operations; variables are expanded per item on the writer thread.
+    pub iptc: Vec<Edit>,
+    pub item: Option<Item>,
+    /// 1-based position in the batch, for `{seq}`.
+    pub seq: usize,
 }
 
 pub enum Outcome {
@@ -74,8 +81,16 @@ impl Writer {
             .spawn(move || {
                 for job in jobs {
                     let mut outcome = Outcome::Saved;
+                    let edits: Vec<Edit> = match (&job.item, job.iptc.iter().any(|e| e.text.contains('{'))) {
+                        (Some(item), true) => {
+                            let ctx = vars::Context::for_item(item, job.seq);
+                            job.iptc.iter().map(|e| Edit { text: vars::expand(&e.text, &ctx), ..e.clone() }).collect()
+                        }
+                        _ => job.iptc.clone(),
+                    };
+                    let apply = |x: String| -> Result<String, String> { crate::iptc::apply_edits(job.change.apply_xmp(x)?, &edits) };
                     for t in &job.targets {
-                        if let Err(err) = write_target(t, &job.change) {
+                        if let Err(err) = write_with(t, &apply) {
                             log::error!("{}: {err}", t.display());
                             outcome = Outcome::Failed { epoch: job.epoch, path: t.clone(), err };
                         }
@@ -96,7 +111,13 @@ impl Writer {
 }
 
 /// Writes `change` into a sidecar (`.xmp`) or into a JPEG.
+#[cfg(test)]
 pub fn write_target(path: &Path, change: &Change) -> Result<(), String> {
+    write_with(path, &|x| change.apply_xmp(x))
+}
+
+/// Applies `apply` to the XMP of a sidecar (`.xmp`) or a JPEG and writes the result atomically.
+pub fn write_with(path: &Path, apply: &dyn Fn(String) -> Result<String, String>) -> Result<(), String> {
     let ext = catalog::ext_of(path);
     if ext == "xmp" {
         let old = match std::fs::read_to_string(path) {
@@ -108,16 +129,16 @@ pub fn write_target(path: &Path, change: &Change) -> Result<(), String> {
             Some((whole, x)) => {
                 // Keep everything around the x:xmpmeta element (packet wrapper, padding).
                 let start = whole.find(x).ok_or("XMP non trovato")?;
-                let edited = change.apply_xmp(x.to_string())?;
+                let edited = apply(x.to_string())?;
                 format!("{}{}{}", &whole[..start], edited, &whole[start + x.len()..])
             }
-            None => xmp::wrap_packet(&change.apply_xmp(xmp::empty_xmpmeta())?, 0),
+            None => xmp::wrap_packet(&apply(xmp::empty_xmpmeta())?, 0),
         };
         atomic_write(path, new.as_bytes())
     } else if catalog::is_jpeg(path) {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let current = jpegmeta::read_xmp(&bytes).map(str::to_string).unwrap_or_else(xmp::empty_xmpmeta);
-        let edited = change.apply_xmp(current)?;
+        let edited = apply(current)?;
         let out = jpegmeta::replace_xmp(&bytes, &xmp::wrap_packet(&edited, 2048))?;
         atomic_write(path, &out)
     } else {

@@ -2,12 +2,15 @@
 
 mod app;
 mod catalog;
+mod codes;
 mod decode;
+mod iptc;
 mod jpegmeta;
 mod loader;
 mod meta;
 mod paint;
 mod theme;
+mod vars;
 mod writer;
 mod xmp;
 

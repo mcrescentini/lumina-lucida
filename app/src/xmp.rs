@@ -140,6 +140,119 @@ pub fn set(xmpmeta: &str, prop: Prop, value: Option<&str>) -> Result<String, Str
     Ok(out)
 }
 
+/// Value of a property, in the XMP shapes IPTC fields use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    /// `rdf:Alt` with an `x-default` entry (titles, captions, copyright).
+    LangAlt(String),
+    /// Unordered list (`rdf:Bag`): keywords, people.
+    Bag(Vec<String>),
+    /// Ordered list (`rdf:Seq`): creators.
+    Seq(Vec<String>),
+}
+
+impl Value {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Value::Text(s) | Value::LangAlt(s) => s.trim().is_empty(),
+            Value::Bag(v) | Value::Seq(v) => v.is_empty(),
+        }
+    }
+}
+
+/// Reads a property in any of its serialisations (attribute, simple element, Alt/Bag/Seq).
+pub fn get(xmpmeta: &str, prop: Prop) -> Option<Value> {
+    let doc = Document::parse(xmpmeta).ok()?;
+    for d in doc.descendants().filter(is_description) {
+        if let Some(a) = d.attributes().find(|a| a.namespace() == Some(prop.ns) && a.name() == prop.name) {
+            return Some(Value::Text(a.value().to_string()));
+        }
+        let Some(el) = d.children().find(|c| c.is_element() && c.tag_name().namespace() == Some(prop.ns) && c.tag_name().name() == prop.name) else {
+            continue;
+        };
+        let container = el.children().find(|c| c.is_element() && c.tag_name().namespace() == Some(NS_RDF));
+        let Some(container) = container else {
+            return Some(Value::Text(el.text().unwrap_or("").trim().to_string()));
+        };
+        let items: Vec<(Option<&str>, String)> = container
+            .children()
+            .filter(|c| c.is_element() && c.tag_name().name() == "li")
+            .map(|li| (li.attribute((roxmltree::NS_XML_URI, "lang")), li.text().unwrap_or("").trim().to_string()))
+            .collect();
+        return Some(match container.tag_name().name() {
+            "Alt" => {
+                let pick = items.iter().find(|(l, _)| *l == Some("x-default")).or(items.first());
+                Value::LangAlt(pick.map(|(_, t)| t.clone()).unwrap_or_default())
+            }
+            "Seq" => Value::Seq(items.into_iter().map(|(_, t)| t).collect()),
+            _ => Value::Bag(items.into_iter().map(|(_, t)| t).collect()),
+        });
+    }
+    None
+}
+
+fn serialize(qname: &str, v: &Value, indent: &str) -> String {
+    let lis = |kind: &str, list: &[String]| {
+        let mut s = format!("{indent}<{qname}>\n{indent} <rdf:{kind}>\n");
+        for x in list {
+            s.push_str(&format!("{indent}  <rdf:li>{}</rdf:li>\n", escape(x)));
+        }
+        s.push_str(&format!("{indent} </rdf:{kind}>\n{indent}</{qname}>"));
+        s
+    };
+    match v {
+        Value::Text(t) => format!("{indent}<{qname}>{}</{qname}>", escape(t)),
+        Value::LangAlt(t) => format!("{indent}<{qname}>\n{indent} <rdf:Alt>\n{indent}  <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n{indent} </rdf:Alt>\n{indent}</{qname}>", escape(t)),
+        Value::Bag(l) => lis("Bag", l),
+        Value::Seq(l) => lis("Seq", l),
+    }
+}
+
+/// Sets (`Some`) or removes (`None`) a property of any shape. Existing occurrences are removed and
+/// the new value is written as a child element of the first `rdf:Description`.
+pub fn set_value(xmpmeta: &str, prop: Prop, value: Option<&Value>) -> Result<String, String> {
+    if let Some(Value::Text(t)) = value {
+        return set(xmpmeta, prop, Some(t));
+    }
+    // Remove every occurrence first (attribute or element form).
+    let cleared = set(xmpmeta, prop, None)?;
+    let Some(v) = value.filter(|v| !v.is_empty()) else { return Ok(cleared) };
+    let doc = Document::parse(&cleared).map_err(|e| format!("XMP non valido: {e}"))?;
+    let first = doc.descendants().find(is_description).ok_or("XMP senza rdf:Description")?;
+    let range = first.range();
+    let desc_q = qname_at(&cleared, range.start).to_string();
+    let (prefix, decl) = match first.lookup_prefix(prop.ns) {
+        Some(p) if !p.is_empty() => (p.to_string(), String::new()),
+        _ => {
+            let mut p = prop.prefix.to_string();
+            let mut i = 1;
+            while first.lookup_namespace_uri(Some(&p)).is_some() {
+                p = format!("{}{i}", prop.prefix);
+                i += 1;
+            }
+            let decl = format!(" xmlns:{p}=\"{}\"", prop.ns);
+            (p, decl)
+        }
+    };
+    let body = serialize(&format!("{prefix}:{}", prop.name), v, "   ");
+    let mut out = cleared.clone();
+    let self_closing = cleared[..range.end].ends_with("/>");
+    if self_closing {
+        out.replace_range(range.end - 2..range.end, &format!(">\n{body}\n  </{desc_q}>"));
+    } else {
+        let close = format!("</{desc_q}>");
+        let at = cleared[..range.end].rfind(&close).ok_or("tag di chiusura non trovato")?;
+        out.insert_str(at, &format!("{body}\n  "));
+    }
+    if !decl.is_empty() {
+        let at = range.start + 1 + desc_q.len();
+        out.insert_str(at, &decl);
+    }
+    Document::parse(&out).map_err(|e| format!("modifica XMP non valida: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +290,22 @@ mod tests {
         let src = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:ap="http://ns.adobe.com/xap/1.0/"/></rdf:RDF></x:xmpmeta>"#;
         let x = set(src, LABEL, Some("A&B \"x\"")).unwrap();
         assert!(x.contains(r#"ap:Label="A&amp;B &quot;x&quot;""#), "{x}");
+    }
+
+    #[test]
+    fn arrays_and_lang_alt_round_trip() {
+        let title = Prop { ns: "http://purl.org/dc/elements/1.1/", prefix: "dc", name: "title" };
+        let subject = Prop { ns: "http://purl.org/dc/elements/1.1/", prefix: "dc", name: "subject" };
+        let x = set(&empty_xmpmeta(), RATING, Some("2")).unwrap();
+        let x = set_value(&x, title, Some(&Value::LangAlt("Tramonto & mare".into()))).unwrap();
+        let x = set_value(&x, subject, Some(&Value::Bag(vec!["mare".into(), "estate".into()]))).unwrap();
+        assert_eq!(get(&x, title), Some(Value::LangAlt("Tramonto & mare".into())));
+        assert_eq!(get(&x, subject), Some(Value::Bag(vec!["mare".into(), "estate".into()])));
+        let x = set_value(&x, subject, Some(&Value::Bag(vec!["neve".into()]))).unwrap();
+        assert_eq!(get(&x, subject), Some(Value::Bag(vec!["neve".into()])));
+        let x = set_value(&x, title, None).unwrap();
+        assert_eq!(get(&x, title), None);
+        assert_eq!(get(&x, RATING), Some(Value::Text("2".into())));
     }
 
     #[test]

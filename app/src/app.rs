@@ -10,6 +10,8 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
+mod metaui;
+
 use crate::catalog::{self, Item};
 use crate::decode::{FullData, ThumbData};
 use crate::loader::{Done, Kind, Loader};
@@ -30,6 +32,7 @@ struct Prefs {
     show_folders: bool,
     auto_advance: bool,
     sort: Sort,
+    recent_keywords: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +82,7 @@ type UndoEntry = Vec<(usize, Meta, Meta)>;
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true, auto_advance: false, sort: Sort::Name }
+        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true, auto_advance: false, sort: Sort::Name, recent_keywords: Vec::new() }
     }
 }
 
@@ -112,6 +115,8 @@ enum Zoom {
 }
 
 pub struct App {
+    ctx: egui::Context,
+    metaui: metaui::MetaUi,
     prefs: Prefs,
     folder: Option<PathBuf>,
     subdirs: Vec<PathBuf>,
@@ -157,6 +162,8 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
         let mut app = Self {
+            ctx: cc.egui_ctx.clone(),
+            metaui: metaui::MetaUi::new(),
             prefs,
             folder: None,
             subdirs: Vec::new(),
@@ -228,6 +235,7 @@ impl App {
         self.failed.clear();
         self.metas.clear();
         self.dates.clear();
+        self.metaui.invalidate();
         self.undo.clear();
         self.redo.clear();
         self.selection.clear();
@@ -351,6 +359,9 @@ impl App {
         }
         while let Ok(o) = self.writer.rx.try_recv() {
             self.pending_writes = self.pending_writes.saturating_sub(1);
+            if self.pending_writes == 0 && !self.metaui.has_unsaved() {
+                self.metaui.invalidate();
+            }
             if let Outcome::Failed { epoch, path, err, .. } = o
                 && epoch == self.epoch
             {
@@ -376,7 +387,7 @@ impl App {
 
     fn write(&mut self, idx: usize, change: Change) {
         self.pending_writes += 1;
-        self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change });
+        self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change, iptc: Vec::new(), item: None, seq: 0 });
     }
 
     fn apply_change(&mut self, change: Change) {
@@ -524,6 +535,24 @@ impl App {
         }
         if cmd && pressed(Key::D) {
             self.select_only_cursor();
+            return;
+        }
+        if cmd && shift && pressed(Key::C) {
+            self.copy_metadata();
+            return;
+        }
+        if cmd && shift && pressed(Key::V) {
+            self.paste_metadata();
+            return;
+        }
+        if cmd && pressed(Key::I) {
+            self.prefs.show_info = true;
+            self.metaui.tab = metaui::RightTab::Metadata;
+            return;
+        }
+        if cmd && pressed(Key::K) {
+            self.prefs.show_info = true;
+            self.metaui.tab = metaui::RightTab::Keywords;
             return;
         }
         if cmd && pressed(Key::Z) {
@@ -761,6 +790,15 @@ impl App {
     }
 
     // ----- info panel -------------------------------------------------------------------------
+
+    fn right_panel(&mut self, ui: &mut Ui) {
+        self.right_tabs(ui);
+        match self.metaui.tab {
+            metaui::RightTab::Info => self.info_panel(ui),
+            metaui::RightTab::Metadata => self.metadata_tab(ui),
+            metaui::RightTab::Keywords => self.keywords_tab(ui),
+        }
+    }
 
     fn info_panel(&mut self, ui: &mut Ui) {
         let Some(idx) = self.current() else {
@@ -1134,6 +1172,8 @@ impl eframe::App for App {
         self.handle_drop(&ctx);
         self.handle_keys(&ctx);
         self.request_fulls();
+        self.sync_meta_editor();
+        self.templates_window(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode == Mode::Viewer);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
@@ -1144,7 +1184,7 @@ impl eframe::App for App {
                 egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL)).show(ui, |ui| self.folders_panel(ui));
             }
             if self.prefs.show_info {
-                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.info_panel(ui));
+                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.right_panel(ui));
             }
             if self.mode == Mode::Viewer && !self.view.is_empty() {
                 egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL)).show(ui, |ui| self.filmstrip(ui));

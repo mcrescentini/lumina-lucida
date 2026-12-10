@@ -1,0 +1,457 @@
+//! Phase 3 UI: IPTC editor, keywords, templates, copy/paste of metadata, code replacement.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use egui::{Color32, RichText, ScrollArea, Ui};
+
+use super::App;
+use crate::codes::Codes;
+use crate::iptc::{self, Edit, Mode, Template};
+use crate::theme;
+use crate::vars;
+use crate::writer::{Change, Job};
+use crate::xmp::Value;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RightTab {
+    Info,
+    Metadata,
+    Keywords,
+}
+
+pub type Loaded = (u64, usize, BTreeMap<&'static str, Value>);
+
+/// State of the metadata editor for the photo under the cursor.
+pub struct MetaUi {
+    pub tab: RightTab,
+    idx: Option<usize>,
+    loaded: Option<BTreeMap<&'static str, Value>>,
+    text: HashMap<&'static str, String>,
+    dirty: HashSet<&'static str>,
+    kw_input: String,
+    tx: Sender<Loaded>,
+    rx: Receiver<Loaded>,
+    pub templates: Vec<Template>,
+    pub show_templates: bool,
+    tpl_selected: usize,
+    pub codes: Codes,
+    pub clip: Option<Vec<Edit>>,
+    config_dir: Option<PathBuf>,
+}
+
+impl MetaUi {
+    pub fn new() -> Self {
+        let (tx, rx) = unbounded();
+        let config_dir = dirs::config_dir().map(|d| d.join("Lucida"));
+        let templates = config_dir.as_ref().map(|d| iptc::load_templates(&d.join("templates.json"))).unwrap_or_default();
+        let codes = config_dir.as_ref().map(|d| Codes::load(&d.join("codes.txt"))).unwrap_or_default();
+        Self {
+            tab: RightTab::Info,
+            idx: None,
+            loaded: None,
+            text: HashMap::new(),
+            dirty: HashSet::new(),
+            kw_input: String::new(),
+            tx,
+            rx,
+            templates,
+            show_templates: false,
+            tpl_selected: 0,
+            codes,
+            clip: None,
+            config_dir,
+        }
+    }
+
+    fn templates_path(&self) -> Option<PathBuf> {
+        self.config_dir.as_ref().map(|d| d.join("templates.json"))
+    }
+
+    fn save_templates(&self) -> Result<(), String> {
+        match self.templates_path() {
+            Some(p) => iptc::save_templates(&p, &self.templates),
+            None => Err("cartella di configurazione non disponibile".into()),
+        }
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        !self.dirty.is_empty()
+    }
+
+    pub fn invalidate(&mut self) {
+        self.idx = None;
+        self.loaded = None;
+        self.dirty.clear();
+    }
+}
+
+pub fn open_in_os(path: &std::path::Path) {
+    let cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(cmd).arg(path).spawn();
+}
+
+impl App {
+    /// Loads the IPTC fields of the photo under the cursor in the background.
+    pub(super) fn sync_meta_editor(&mut self) {
+        while let Ok((epoch, idx, map)) = self.metaui.rx.try_recv() {
+            if epoch == self.epoch && Some(idx) == self.metaui.idx {
+                self.metaui.text = map.iter().map(|(k, v)| (*k, iptc::to_text(v))).collect();
+                self.metaui.loaded = Some(map);
+                self.metaui.dirty.clear();
+            }
+        }
+        let cur = self.current();
+        if cur != self.metaui.idx {
+            if !self.metaui.dirty.is_empty() {
+                self.status = "Modifiche ai metadati non applicate scartate".into();
+            }
+            self.metaui.idx = cur;
+            self.metaui.loaded = None;
+            self.metaui.text.clear();
+            self.metaui.dirty.clear();
+            if let Some(idx) = cur {
+                let item = self.items[idx].clone();
+                let tx = self.metaui.tx.clone();
+                let epoch = self.epoch;
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send((epoch, idx, iptc::read_all(&item)));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
+    /// Sends IPTC edits for every edit target, with `{seq}` numbering in selection order.
+    pub(super) fn apply_iptc(&mut self, edits: Vec<Edit>) {
+        if edits.is_empty() {
+            return;
+        }
+        let edits: Vec<Edit> = edits.into_iter().map(|e| Edit { text: self.metaui.codes.expand(&e.text), ..e }).collect();
+        let targets = self.edit_targets();
+        for (n, idx) in targets.iter().copied().enumerate() {
+            self.pending_writes += 1;
+            let item = self.items[idx].clone();
+            self.writer.send(Job { epoch: self.epoch, targets: item.write_targets(), change: Change::default(), iptc: edits.clone(), item: Some(item), seq: n + 1 });
+        }
+        // The editor reloads from disk once the writer has finished (see `poll`).
+        self.metaui.dirty.clear();
+        self.status = format!("Metadati applicati a {} foto", targets.len());
+    }
+
+    fn editor_edits(&self) -> Vec<Edit> {
+        self.metaui
+            .dirty
+            .iter()
+            .map(|id| {
+                let text = self.metaui.text.get(id).cloned().unwrap_or_default();
+                let mode = if text.trim().is_empty() { Mode::Clear } else { Mode::Replace };
+                Edit { field: id.to_string(), mode, text }
+            })
+            .collect()
+    }
+
+    pub(super) fn copy_metadata(&mut self) {
+        let Some(map) = &self.metaui.loaded else {
+            self.status = "Metadati non ancora letti".into();
+            return;
+        };
+        let edits: Vec<Edit> = map
+            .iter()
+            .filter(|(k, _)| **k != iptc::HIER_KEYWORDS.id)
+            .map(|(k, v)| {
+                let text = if *k == iptc::KEYWORDS.id {
+                    // Keep the hierarchy when copying keywords.
+                    match map.get(iptc::HIER_KEYWORDS.id) {
+                        Some(h) => merge_hier(v, h),
+                        None => iptc::to_text(v),
+                    }
+                } else {
+                    iptc::to_text(v)
+                };
+                Edit { field: k.to_string(), mode: Mode::Replace, text }
+            })
+            .collect();
+        self.status = format!("{} campi copiati", edits.len());
+        self.metaui.clip = Some(edits);
+    }
+
+    pub(super) fn paste_metadata(&mut self) {
+        if let Some(edits) = self.metaui.clip.clone() {
+            self.apply_iptc(edits);
+        }
+    }
+
+    // ----- panels -----------------------------------------------------------------------------
+
+    pub(super) fn metadata_tab(&mut self, ui: &mut Ui) {
+        let n = self.edit_targets().len();
+        if self.current().is_none() {
+            return;
+        }
+        if self.metaui.loaded.is_none() {
+            ui.spinner();
+            return;
+        }
+        let mut apply = false;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let mut group = "";
+            for f in iptc::FIELDS {
+                if f.group != group {
+                    group = f.group;
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(group.to_uppercase()).small().color(theme::TEXT_DIM));
+                }
+                let dirty = self.metaui.dirty.contains(f.id);
+                ui.label(RichText::new(f.label).color(if dirty { theme::ACCENT } else { theme::TEXT_DIM }));
+                let text = self.metaui.text.entry(f.id).or_default();
+                let edit = if f.multiline { egui::TextEdit::multiline(text).desired_rows(3) } else { egui::TextEdit::singleline(text) };
+                let resp = ui.add(edit.desired_width(f32::INFINITY));
+                if resp.changed() {
+                    self.metaui.dirty.insert(f.id);
+                }
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
+                    apply = true;
+                }
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let label = if n > 1 { format!("Applica a {n} foto") } else { "Applica".to_string() };
+                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(label).fill(theme::ACCENT)).on_hover_text("Cmd/Ctrl+Invio").clicked() {
+                    apply = true;
+                }
+                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new("Annulla modifiche")).clicked() {
+                    self.metaui.invalidate();
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Modelli…").clicked() {
+                    self.metaui.show_templates = true;
+                }
+                if ui.button("Copia metadati").on_hover_text("Cmd/Ctrl+Maiusc+C").clicked() {
+                    self.copy_metadata();
+                }
+                if ui.add_enabled(self.metaui.clip.is_some(), egui::Button::new("Incolla")).on_hover_text("Cmd/Ctrl+Maiusc+V").clicked() {
+                    self.paste_metadata();
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("CODE REPLACEMENT").small().color(theme::TEXT_DIM));
+            let path = self.metaui.codes.path.clone();
+            ui.label(format!("{} codici · scrivi \\codice\\ nei campi", self.metaui.codes.len()));
+            ui.horizontal(|ui| {
+                if ui.button("Ricarica").clicked()
+                    && let Some(p) = &path
+                {
+                    self.metaui.codes = Codes::load(p);
+                }
+                if ui.button("Apri file").clicked()
+                    && let Some(p) = &path
+                {
+                    if !p.exists() {
+                        if let Some(d) = p.parent() {
+                            let _ = std::fs::create_dir_all(d);
+                        }
+                        let _ = std::fs::write(p, "# codice<TAB>testo<TAB>variante 2…\nar\tAnna Rossi\tA. Rossi\n");
+                    }
+                    open_in_os(p);
+                }
+            });
+        });
+        if apply {
+            let edits = self.editor_edits();
+            self.apply_iptc(edits);
+        }
+    }
+
+    pub(super) fn keywords_tab(&mut self, ui: &mut Ui) {
+        if self.current().is_none() {
+            return;
+        }
+        let Some(map) = self.metaui.loaded.clone() else {
+            ui.spinner();
+            return;
+        };
+        let flat = match map.get(iptc::KEYWORDS.id) {
+            Some(Value::Bag(l)) | Some(Value::Seq(l)) => l.clone(),
+            _ => Vec::new(),
+        };
+        let hier = match map.get(iptc::HIER_KEYWORDS.id) {
+            Some(Value::Bag(l)) | Some(Value::Seq(l)) => l.clone(),
+            _ => Vec::new(),
+        };
+        let n = self.edit_targets().len();
+        let mut edits: Vec<Edit> = Vec::new();
+        ui.add_space(6.0);
+        ui.label(RichText::new("KEYWORD DELLA FOTO").small().color(theme::TEXT_DIM));
+        ui.horizontal_wrapped(|ui| {
+            if flat.is_empty() {
+                ui.label(RichText::new("Nessuna keyword").color(theme::TEXT_DIM));
+            }
+            for k in &flat {
+                let full = hier.iter().find(|h| h.rsplit('|').next() == Some(k.as_str()));
+                let b = ui.add(egui::Button::new(format!("{k}  ×")).fill(theme::CELL_SELECTED));
+                let b = match full {
+                    Some(h) => b.on_hover_text(h.replace('|', " › ")),
+                    None => b,
+                };
+                if b.clicked() {
+                    edits.push(Edit { field: "keywords".into(), mode: Mode::Remove, text: k.clone() });
+                }
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(if n > 1 { format!("AGGIUNGI A {n} FOTO") } else { "AGGIUNGI".into() }).small().color(theme::TEXT_DIM));
+        let resp = ui.add(egui::TextEdit::singleline(&mut self.metaui.kw_input).hint_text("mare, estate, Luoghi|Italia|Roma").desired_width(f32::INFINITY));
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.metaui.kw_input.trim().is_empty() {
+            let text = self.metaui.codes.expand(&std::mem::take(&mut self.metaui.kw_input));
+            for k in text.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+                self.prefs.recent_keywords.retain(|r| r != k);
+                self.prefs.recent_keywords.insert(0, k.to_string());
+            }
+            self.prefs.recent_keywords.truncate(60);
+            edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text });
+        }
+        ui.label(RichText::new("Invio per aggiungere · A|B|C crea una keyword gerarchica").small().color(theme::TEXT_DIM));
+        if !self.prefs.recent_keywords.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("RECENTI").small().color(theme::TEXT_DIM));
+            ui.horizontal_wrapped(|ui| {
+                for k in self.prefs.recent_keywords.clone() {
+                    let leaf = k.rsplit('|').next().unwrap_or(&k).to_string();
+                    let on = flat.contains(&leaf);
+                    if ui.selectable_label(on, &leaf).on_hover_text(k.replace('|', " › ")).clicked() {
+                        let mode = if on { Mode::Remove } else { Mode::Append };
+                        edits.push(Edit { field: "keywords".into(), mode, text: if on { leaf } else { k } });
+                    }
+                }
+            });
+        }
+        for e in edits {
+            self.apply_iptc(vec![e]);
+        }
+    }
+
+    pub(super) fn templates_window(&mut self, ctx: &egui::Context) {
+        if !self.metaui.show_templates {
+            return;
+        }
+        let mut open = true;
+        let mut apply: Option<Vec<Edit>> = None;
+        let mut save = false;
+        egui::Window::new("Modelli metadati").open(&mut open).default_size([560.0, 620.0]).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("tpl")
+                    .selected_text(self.metaui.templates.get(self.metaui.tpl_selected).map(|t| t.name.clone()).unwrap_or_else(|| "Nessun modello".into()))
+                    .show_ui(ui, |ui| {
+                        for (i, t) in self.metaui.templates.iter().enumerate() {
+                            ui.selectable_value(&mut self.metaui.tpl_selected, i, &t.name);
+                        }
+                    });
+                if ui.button("Nuovo").clicked() {
+                    let edits = self
+                        .metaui
+                        .text
+                        .iter()
+                        .filter(|(_, v)| !v.trim().is_empty())
+                        .map(|(k, v)| Edit { field: k.to_string(), mode: Mode::Replace, text: v.clone() })
+                        .collect();
+                    self.metaui.templates.push(Template { name: format!("Modello {}", self.metaui.templates.len() + 1), edits });
+                    self.metaui.tpl_selected = self.metaui.templates.len() - 1;
+                    save = true;
+                }
+                if ui.add_enabled(!self.metaui.templates.is_empty(), egui::Button::new("Elimina")).clicked() {
+                    self.metaui.templates.remove(self.metaui.tpl_selected);
+                    self.metaui.tpl_selected = self.metaui.tpl_selected.saturating_sub(1);
+                    save = true;
+                }
+            });
+            ui.label(RichText::new("\"Nuovo\" parte dai campi compilati della foto corrente.").small().color(theme::TEXT_DIM));
+            ui.separator();
+            let sel = self.metaui.tpl_selected;
+            let Some(t) = self.metaui.templates.get_mut(sel) else {
+                ui.label("Crea un modello con \"Nuovo\".");
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.label("Nome");
+                save |= ui.text_edit_singleline(&mut t.name).changed();
+            });
+            ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
+                egui::Grid::new("tpl-grid").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                    for f in iptc::FIELDS.iter().chain([&iptc::KEYWORDS]) {
+                        let pos = t.edits.iter().position(|e| e.field == f.id);
+                        let mut on = pos.is_some();
+                        if ui.checkbox(&mut on, f.label).changed() {
+                            if on {
+                                t.edits.push(Edit { field: f.id.into(), mode: Mode::Replace, text: String::new() });
+                            } else if let Some(p) = pos {
+                                t.edits.remove(p);
+                            }
+                            save = true;
+                        }
+                        if let Some(e) = t.edits.iter_mut().find(|e| e.field == f.id) {
+                            egui::ComboBox::from_id_salt(("mode", f.id)).width(110.0).selected_text(e.mode.label()).show_ui(ui, |ui| {
+                                for m in Mode::ALL {
+                                    save |= ui.selectable_value(&mut e.mode, m, m.label()).changed();
+                                }
+                            });
+                            save |= ui.add(egui::TextEdit::singleline(&mut e.text).desired_width(260.0)).changed();
+                        } else {
+                            ui.label("");
+                            ui.label("");
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            let n = self.selection.len().max(1);
+            if ui.add(egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT)).clicked() {
+                apply = Some(t.edits.clone());
+            }
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+        });
+        if save && let Err(e) = self.metaui.save_templates() {
+            self.status = format!("Modelli non salvati: {e}");
+        }
+        if let Some(e) = apply {
+            self.apply_iptc(e);
+        }
+        if !open {
+            self.metaui.show_templates = false;
+        }
+    }
+
+    pub(super) fn right_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, "Metadati"), (RightTab::Keywords, "Keyword")] {
+                if ui.selectable_label(self.metaui.tab == t, name).clicked() {
+                    self.metaui.tab = t;
+                }
+            }
+        });
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
+        ui.add_space(4.0);
+    }
+}
+
+fn merge_hier(flat: &Value, hier: &Value) -> String {
+    let (Value::Bag(f) | Value::Seq(f)) = flat else { return iptc::to_text(flat) };
+    let h: Vec<String> = match hier {
+        Value::Bag(l) | Value::Seq(l) => l.clone(),
+        _ => Vec::new(),
+    };
+    f.iter().map(|k| h.iter().find(|x| x.rsplit('|').next() == Some(k.as_str())).cloned().unwrap_or_else(|| k.clone())).collect::<Vec<_>>().join(", ")
+}
