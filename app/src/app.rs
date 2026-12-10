@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod files;
 mod metaui;
+mod view;
 
 use crate::catalog::{self, Item};
 use crate::decode::{FullData, ThumbData};
@@ -41,6 +42,11 @@ struct Prefs {
     ingest_subfolder: String,
     ingest_rename: String,
     ingest_backup: String,
+    slide_secs: f32,
+    slide_random: bool,
+    /// 0 = no overlay, 1 = name and position, 2 = template.
+    osd_level: u8,
+    osd_template: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +108,10 @@ impl Default for Prefs {
             ingest_subfolder: String::new(),
             ingest_rename: String::new(),
             ingest_backup: String::new(),
+            slide_secs: 3.0,
+            slide_random: false,
+            osd_level: 2,
+            osd_template: "{name}   {pos}   {shutter}  {aperture}  {iso}  {focal}   {camera}".into(),
         }
     }
 }
@@ -115,6 +125,9 @@ struct Thumb {
 struct Full {
     screen: TextureHandle,
     full: Option<TextureHandle>,
+    clip: TextureHandle,
+    peak: TextureHandle,
+    hist: Box<[[u32; 256]; 4]>,
     orientation: u8,
     size: [usize; 2],
     source: String,
@@ -125,6 +138,7 @@ struct Full {
 enum Mode {
     Grid,
     Viewer,
+    Compare,
 }
 
 /// Viewer zoom: fit the window, or a fixed number of points per image pixel.
@@ -156,6 +170,13 @@ pub struct App {
     redo: Vec<Action>,
     files: files::FilesUi,
     collection: Option<String>,
+    show_clip: bool,
+    show_peak: bool,
+    loupe: bool,
+    slideshow: Option<f64>,
+    day_filter: Option<String>,
+    cmp_zoom: f32,
+    cmp_pan: Vec2,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -203,6 +224,13 @@ impl App {
             redo: Vec::new(),
             files: files::FilesUi::default(),
             collection: None,
+            show_clip: false,
+            show_peak: false,
+            loupe: false,
+            slideshow: None,
+            day_filter: None,
+            cmp_zoom: 1.0,
+            cmp_pan: Vec2::ZERO,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -308,11 +336,12 @@ impl App {
             KindFilter::Jpeg => it.jpeg.is_some(),
             KindFilter::Pairs => it.raw.is_some() && it.jpeg.is_some(),
         };
-        rating_ok && kind_ok && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
+        let day_ok = self.day_filter.as_ref().is_none_or(|d| self.dates.get(&idx).is_some_and(|x| x.get(..10).map(|s| s.replace(':', "-")).as_deref() == Some(d.as_str())));
+        rating_ok && kind_ok && day_ok && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
     }
 
     fn filter_active(&self) -> bool {
-        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All
+        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some()
     }
 
     /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
@@ -504,7 +533,9 @@ impl App {
         self.full_req.remove(&idx);
         let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
         let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
-        self.fulls.insert(idx, Full { screen, full, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
+        let clip = ctx.load_texture(format!("clip-{idx}"), data.clipping, TextureOptions::NEAREST);
+        let peak = ctx.load_texture(format!("peak-{idx}"), data.peaking, TextureOptions::LINEAR);
+        self.fulls.insert(idx, Full { screen, full, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
     }
 
     fn want_thumb(&mut self, idx: usize) {
@@ -517,7 +548,12 @@ impl App {
     fn request_fulls(&mut self) {
         let Some(_) = self.current() else { return };
         let c = self.cursor as isize;
-        let order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
+        let mut order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
+        if self.mode == Mode::Compare {
+            let mut cmp = self.compare_items();
+            cmp.retain(|i| !order.contains(i));
+            order.splice(1..1, cmp);
+        }
         let keep: HashSet<usize> = order.iter().copied().collect();
         for d in self.loader.retain_full(|i| keep.contains(&i)) {
             self.full_req.remove(&d);
@@ -530,7 +566,7 @@ impl App {
         }
         // Keep a small window of decoded images around the cursor.
         let window: HashSet<usize> = (c - 3..=c + 4).filter_map(|p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
-        self.fulls.retain(|k, _| window.contains(k));
+        self.fulls.retain(|k, _| window.contains(k) || order.contains(k));
     }
 
     fn evict_thumbs(&mut self, visible: &HashSet<usize>) {
@@ -654,6 +690,29 @@ impl App {
         if pressed(Key::T) {
             self.toggle_tag();
         }
+        if pressed(Key::C) {
+            self.mode = if self.mode == Mode::Compare { Mode::Viewer } else { Mode::Compare };
+            self.cmp_zoom = 1.0;
+            self.cmp_pan = Vec2::ZERO;
+        }
+        if pressed(Key::L) {
+            self.loupe = !self.loupe;
+        }
+        if pressed(Key::J) {
+            self.show_clip = !self.show_clip;
+        }
+        if pressed(Key::P) {
+            self.show_peak = !self.show_peak;
+        }
+        if pressed(Key::S) {
+            self.toggle_slideshow(ctx);
+        }
+        if pressed(Key::O) {
+            self.prefs.osd_level = (self.prefs.osd_level + 1) % 3;
+        }
+        if pressed(Key::R) {
+            self.random_photo(ctx);
+        }
         let c = self.cursor as isize;
         let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };
         let page = if self.mode == Mode::Grid { cols * ((self.grid_view_h / (self.prefs.thumb_size + 42.0)).floor() as isize).max(1) } else { 10 };
@@ -735,6 +794,10 @@ impl App {
             }
             if ui.selectable_label(self.mode == Mode::Viewer, "Visore").clicked() {
                 self.mode = Mode::Viewer;
+                self.scroll_strip = true;
+            }
+            if ui.selectable_label(self.mode == Mode::Compare, "Confronto").on_hover_text("C · 2–4 foto selezionate").clicked() {
+                self.mode = Mode::Compare;
                 self.scroll_strip = true;
             }
             ui.separator();
@@ -870,7 +933,10 @@ impl App {
     }
 
     fn left_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("sortmgr").resizable(false).frame(Frame::new()).show(ui, |ui| self.sort_manager(ui));
+        egui::Panel::bottom("sortmgr").resizable(false).frame(Frame::new()).show(ui, |ui| {
+            self.days_panel(ui);
+            self.sort_manager(ui);
+        });
         self.folders_panel(ui);
     }
 
@@ -934,6 +1000,11 @@ impl App {
                 }
             });
             ui.add_space(10.0);
+            if let Some(full) = self.fulls.get(&idx) {
+                ui.label(egui::RichText::new("ISTOGRAMMA").small().color(theme::TEXT_DIM));
+                self.histogram_widget(ui, full);
+                ui.add_space(8.0);
+            }
             ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM));
             egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 if let Some(full) = self.fulls.get(&idx) {
@@ -1165,13 +1236,12 @@ impl App {
             }
             self.shown_scale = scale;
             let img_rect = Rect::from_center_size(rect.center() + self.pan, size);
-            // The screen-level texture until the image is shown larger than it.
-            let screen_long = full.screen.size()[0].max(full.screen.size()[1]) as f32;
-            let tex = match &full.full {
-                Some(f) if size.x.max(size.y) * ppp > screen_long * 1.02 => f,
-                _ => &full.screen,
-            };
-            paint::image(&painter, tex.id(), img_rect, ov(&self.metas, idx, full.orientation), Color32::WHITE);
+            self.draw_full(&painter, idx, full, img_rect, ppp);
+            if self.loupe
+                && let Some(p) = resp.hover_pos()
+            {
+                self.loupe(&painter, idx, full, img_rect, p, ppp);
+            }
         } else if let Some(t) = self.thumbs.get(&idx) {
             let r = paint::fit_rect(rect.shrink(16.0), paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
             paint::image(&painter, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
@@ -1186,9 +1256,11 @@ impl App {
 
     /// On-screen overlay: name, position, rating, label.
     fn osd(&self, painter: &egui::Painter, rect: Rect, idx: usize) {
-        let item = &self.items[idx];
+        if self.prefs.osd_level == 0 {
+            return;
+        }
         let meta = self.metas.get(&idx).copied().unwrap_or_default();
-        let text = format!("{}   {} / {}", item.name, self.cursor + 1, self.view.len());
+        let text = self.osd_text(idx);
         let galley = painter.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
         let w = galley.size().x + 100.0;
         let bg = Rect::from_min_size(rect.left_top() + vec2(12.0, 12.0), vec2(w, 26.0));
@@ -1265,8 +1337,9 @@ impl eframe::App for App {
         self.sync_meta_editor();
         self.templates_window(&ctx);
         self.file_windows(&ctx);
+        self.slideshow_tick(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let chrome = !(fullscreen && self.mode == Mode::Viewer);
+        let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
         if chrome {
             egui::Panel::top("top").frame(bar(theme::CHROME)).show(ui, |ui| self.top_bar(ui));
@@ -1277,7 +1350,7 @@ impl eframe::App for App {
             if self.prefs.show_info {
                 egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.right_panel(ui));
             }
-            if self.mode == Mode::Viewer && !self.view.is_empty() {
+            if self.mode != Mode::Grid && !self.view.is_empty() {
                 egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL)).show(ui, |ui| self.filmstrip(ui));
             }
         }
@@ -1285,6 +1358,7 @@ impl eframe::App for App {
             match self.mode {
                 Mode::Grid => self.grid(ui),
                 Mode::Viewer => self.viewer(ui),
+                Mode::Compare => self.compare(ui),
             }
         });
     }

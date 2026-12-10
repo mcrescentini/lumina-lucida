@@ -41,6 +41,76 @@ pub struct FullData {
     /// Where the pixels came from, e.g. "Anteprima incorporata 1920×1280".
     pub source: String,
     pub exif: Vec<(String, String)>,
+    /// 256-bin histograms of R, G, B and luminance (from the screen level).
+    pub histogram: Box<[[u32; 256]; 4]>,
+    /// Overlay marking blown highlights (red) and blocked shadows (blue), transparent elsewhere.
+    pub clipping: ColorImage,
+    /// Overlay marking the sharpest edges (focus peaking), transparent elsewhere.
+    pub peaking: ColorImage,
+}
+
+/// Longest side of the analysis overlays.
+const OVERLAY_PX: u32 = 1600;
+
+fn histogram(rgb: &Rgb) -> Box<[[u32; 256]; 4]> {
+    let mut h = Box::new([[0u32; 256]; 4]);
+    for p in rgb.px.chunks_exact(3) {
+        h[0][p[0] as usize] += 1;
+        h[1][p[1] as usize] += 1;
+        h[2][p[2] as usize] += 1;
+        let y = (u32::from(p[0]) * 54 + u32::from(p[1]) * 183 + u32::from(p[2]) * 19) >> 8;
+        h[3][y.min(255) as usize] += 1;
+    }
+    h
+}
+
+fn clipping_overlay(rgb: &Rgb) -> ColorImage {
+    let mut out = ColorImage::new([rgb.w, rgb.h], vec![egui::Color32::TRANSPARENT; rgb.w * rgb.h]);
+    for (o, p) in out.pixels.iter_mut().zip(rgb.px.chunks_exact(3)) {
+        if p[0] >= 254 || p[1] >= 254 || p[2] >= 254 {
+            *o = egui::Color32::from_rgb(255, 40, 40);
+        } else if p[0] <= 2 && p[1] <= 2 && p[2] <= 2 {
+            *o = egui::Color32::from_rgb(40, 110, 255);
+        }
+    }
+    out
+}
+
+/// Sobel gradient magnitude on luminance; the strongest ~4 % of edges (and at least a fixed
+/// contrast) are marked. Sharp areas light up, soft or shaken pictures barely do.
+fn peaking_overlay(rgb: &Rgb) -> ColorImage {
+    let (w, h) = (rgb.w, rgb.h);
+    let lum: Vec<i32> = rgb.px.chunks_exact(3).map(|p| (i32::from(p[0]) * 54 + i32::from(p[1]) * 183 + i32::from(p[2]) * 19) >> 8).collect();
+    let mut mag = vec![0u16; w * h];
+    let mut hist = [0u32; 1024];
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let at = |dx: isize, dy: isize| lum[(y as isize + dy) as usize * w + (x as isize + dx) as usize];
+            let gx = at(1, -1) + 2 * at(1, 0) + at(1, 1) - at(-1, -1) - 2 * at(-1, 0) - at(-1, 1);
+            let gy = at(-1, 1) + 2 * at(0, 1) + at(1, 1) - at(-1, -1) - 2 * at(0, -1) - at(1, -1);
+            let m = ((gx.abs() + gy.abs()) as u32).min(1023) as u16;
+            mag[y * w + x] = m;
+            hist[m as usize] += 1;
+        }
+    }
+    let total: u32 = hist.iter().sum();
+    let mut acc = 0;
+    let mut thr = 1023;
+    for (i, c) in hist.iter().enumerate().rev() {
+        acc += c;
+        if acc * 25 >= total {
+            thr = i;
+            break;
+        }
+    }
+    let thr = thr.max(220) as u16;
+    let mut out = ColorImage::new([w, h], vec![egui::Color32::TRANSPARENT; w * h]);
+    for (o, m) in out.pixels.iter_mut().zip(&mag) {
+        if *m >= thr {
+            *o = egui::Color32::from_rgb(60, 255, 90);
+        }
+    }
+    out
 }
 
 fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
@@ -141,6 +211,10 @@ pub fn full(path: &Path) -> Result<FullData, String> {
     let size = [rgb.w, rgb.h];
     let exif = exif_summary(&bytes, path);
     let long = rgb.w.max(rgb.h) as u32;
+    let small = fit(Rgb { w: rgb.w, h: rgb.h, px: rgb.px.clone() }, OVERLAY_PX);
+    let histogram = histogram(&small);
+    let clipping = clipping_overlay(&small);
+    let peaking = peaking_overlay(&small);
     let (screen, full) = if long > SCREEN_PX {
         let full_rgb = fit(rgb, MAX_TEXTURE_PX);
         let screen_rgb = fit(Rgb { w: full_rgb.w, h: full_rgb.h, px: full_rgb.px.clone() }, SCREEN_PX);
@@ -148,7 +222,7 @@ pub fn full(path: &Path) -> Result<FullData, String> {
     } else {
         (to_color(&rgb), None)
     };
-    Ok(FullData { screen, full, orientation, size, source, exif })
+    Ok(FullData { screen, full, orientation, size, source, exif, histogram, clipping, peaking })
 }
 
 /// The handful of EXIF fields a photographer looks at while culling.

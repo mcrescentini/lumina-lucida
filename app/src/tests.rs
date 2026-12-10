@@ -184,3 +184,18 @@ fn template_with_variables_through_the_writer() {
     let jx = crate::jpegmeta::read_xmp(&std::fs::read(dir.path().join("evento.jpg")).unwrap()).unwrap().to_string();
     assert_eq!(crate::xmp::get(&jx, crate::iptc::field("city").unwrap().prop), Some(Value::Text("Roma".into())));
 }
+
+#[test]
+fn peaking_and_clipping_overlays() {
+    let dir = tempfile::tempdir().unwrap();
+    let sharp = dir.path().join("sharp.jpg");
+    let soft = dir.path().join("soft.jpg");
+    image::RgbImage::from_fn(800, 600, |x, y| if (x / 8 + y / 8) % 2 == 0 { image::Rgb([255, 255, 255]) } else { image::Rgb([0, 0, 0]) }).save(&sharp).unwrap();
+    image::RgbImage::from_fn(800, 600, |x, _| { let v = (x * 255 / 800) as u8; image::Rgb([v, v, v]) }).save(&soft).unwrap();
+    let count = |img: &egui::ColorImage| img.pixels.iter().filter(|p| p.a() > 0).count();
+    let s = decode::full(&sharp).unwrap();
+    let f = decode::full(&soft).unwrap();
+    assert!(count(&s.peaking) > 10 * count(&f.peaking).max(1), "sharp {} soft {}", count(&s.peaking), count(&f.peaking));
+    assert!(count(&s.clipping) > 1000, "checkerboard has pure white and black");
+    assert_eq!(s.histogram[3].iter().map(|&v| u64::from(v)).sum::<u64>(), 800 * 600);
+}

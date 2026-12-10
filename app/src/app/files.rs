@@ -218,6 +218,29 @@ impl App {
                 self.open_collection();
             }
         });
+        ui.menu_button("Vista", |ui| {
+            ui.checkbox(&mut self.loupe, "Lente 100%   L");
+            ui.checkbox(&mut self.show_clip, "Luci/ombre bruciate   J");
+            ui.checkbox(&mut self.show_peak, "Focus peaking   P");
+            ui.separator();
+            ui.label("Overlay (O)");
+            ui.radio_value(&mut self.prefs.osd_level, 0, "Nessuno");
+            ui.radio_value(&mut self.prefs.osd_level, 1, "Nome e posizione");
+            ui.radio_value(&mut self.prefs.osd_level, 2, "Modello:");
+            ui.text_edit_singleline(&mut self.prefs.osd_template).on_hover_text(super::view::OSD_HELP);
+            ui.separator();
+            let label = if self.slideshow.is_some() { "Ferma slideshow   S" } else { "Avvia slideshow   S" };
+            if ui.button(label).clicked() {
+                let ctx = ui.ctx().clone();
+                self.toggle_slideshow(&ctx);
+            }
+            ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=20.0).text("secondi"));
+            ui.checkbox(&mut self.prefs.slide_random, "Ordine casuale");
+            if ui.button("Foto casuale   R").clicked() {
+                let ctx = ui.ctx().clone();
+                self.random_photo(&ctx);
+            }
+        });
         ui.menu_button("Foto", |ui| {
             if ui.add_enabled(has, egui::Button::new("Rinomina…   F2")).clicked() {
                 self.files.rename_open = true;

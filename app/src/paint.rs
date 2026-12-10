@@ -34,6 +34,20 @@ pub fn image(painter: &Painter, tex: TextureId, rect: Rect, orientation: u8, tin
     painter.add(Shape::mesh(mesh));
 }
 
+/// Paints the part of the image given by `sub` (in normalised *display* coordinates, 0..1) into
+/// `rect`. Used by the loupe: the visible crop is mapped back through the EXIF orientation.
+pub fn image_part(painter: &Painter, tex: TextureId, rect: Rect, orientation: u8, sub: Rect, tint: Color32) {
+    let [tl, tr, _, bl] = corner_uvs(orientation);
+    let map = |u: f32, v: f32| pos2(tl.x + u * (tr.x - tl.x) + v * (bl.x - tl.x), tl.y + u * (tr.y - tl.y) + v * (bl.y - tl.y));
+    let uv = [map(sub.min.x, sub.min.y), map(sub.max.x, sub.min.y), map(sub.max.x, sub.max.y), map(sub.min.x, sub.max.y)];
+    let mut mesh = Mesh::with_texture(tex);
+    for (pos, uv) in [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].into_iter().zip(uv) {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Largest rect of `content` proportions that fits centred in `bounds`.
 pub fn fit_rect(bounds: Rect, content: Vec2) -> Rect {
     if content.x <= 0.0 || content.y <= 0.0 {
