@@ -15,6 +15,8 @@ mod loader;
 mod meta;
 mod output;
 mod paint;
+mod remote;
+mod script;
 mod similar;
 mod theme;
 mod vars;
@@ -74,11 +76,40 @@ fn cli(args: &[String]) -> Option<i32> {
             println!("Foto indicizzate: {n}");
             Some(0)
         }
-        ["--help"] | ["-h"] => {
-            println!("lucida [CARTELLA|FILE]\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>");
+        ["--remote", rest @ ..] if !rest.is_empty() => match remote::send(&[rest.join(" ")]) {
+            Some(answers) => {
+                for a in answers {
+                    println!("{a}");
+                }
+                Some(0)
+            }
+            None => {
+                eprintln!("Lucida non è in esecuzione");
+                Some(1)
+            }
+        },
+        ["completions", shell] => {
+            print!("{}", completions(shell));
             Some(0)
         }
+        ["--help"] | ["-h"] => {
+            println!("lucida [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida completions bash|zsh");
+            Some(0)
+        }
+        [path] if !path.starts_with('-') => {
+            // Single instance: hand the folder to the running Lucida.
+            let p = std::fs::canonicalize(path).ok()?;
+            remote::send(&[format!("open {}", p.display())]).map(|_| 0)
+        }
         _ => None,
+    }
+}
+
+fn completions(shell: &str) -> String {
+    let words = "cache index completions --remote --help";
+    match shell {
+        "zsh" => format!("#compdef lucida\n_arguments '1: :({words})' '*:file:_files'\n"),
+        _ => format!("_lucida() {{ local cur=${{COMP_WORDS[COMP_CWORD]}}; if [ $COMP_CWORD -eq 1 ]; then COMPREPLY=( $(compgen -W \"{words}\" -- \"$cur\") $(compgen -f -- \"$cur\") ); else COMPREPLY=( $(compgen -f -- \"$cur\") ); fi; }}\ncomplete -F _lucida lucida\n"),
     }
 }
 

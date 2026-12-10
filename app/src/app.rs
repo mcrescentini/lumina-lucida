@@ -11,6 +11,7 @@ use egui::{
 use serde::{Deserialize, Serialize};
 
 mod dupes;
+mod auto;
 mod files;
 mod map;
 mod metaui;
@@ -197,6 +198,9 @@ pub struct App {
     dupes: dupes::DupesUi,
     map: map::MapUi,
     output: outputui::OutputUi,
+    auto: auto::AutoUi,
+    remote_rx: Option<crossbeam_channel::Receiver<crate::remote::Request>>,
+    script_selecting: bool,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -262,6 +266,9 @@ impl App {
             dupes: dupes::DupesUi::default(),
             map: map::MapUi::new(cc.egui_ctx.clone()),
             output: outputui::OutputUi::default(),
+            auto: auto::AutoUi::default(),
+            remote_rx: crate::remote::serve(cc.egui_ctx.clone()),
+            script_selecting: false,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -679,7 +686,11 @@ impl App {
             self.metaui.tab = metaui::RightTab::Metadata;
             return;
         }
-        if cmd && pressed(Key::K) {
+        if cmd && !shift && pressed(Key::K) {
+            self.auto.palette = true;
+            return;
+        }
+        if cmd && shift && pressed(Key::K) {
             self.prefs.show_info = true;
             self.metaui.tab = metaui::RightTab::Keywords;
             return;
@@ -1421,6 +1432,10 @@ impl eframe::App for App {
         self.dupes_window(&ctx);
         self.geo_windows(&ctx);
         self.output_window(&ctx);
+        self.poll_remote(&ctx);
+        self.palette_window(&ctx);
+        self.scripts_window(&ctx);
+        self.hot_folder_tick(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));

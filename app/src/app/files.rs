@@ -21,6 +21,9 @@ pub struct Editor {
     pub name: String,
     /// Program path (an `.app` bundle on macOS).
     pub program: String,
+    /// Arguments with `{file}`, `{files}`, `{dir}`; empty = the files.
+    #[serde(default)]
+    pub args: String,
 }
 
 #[derive(Default)]
@@ -59,11 +62,30 @@ pub fn reveal_in_os(path: &Path) {
     };
 }
 
-fn launch(program: &str, files: &[PathBuf]) -> std::io::Result<std::process::Child> {
+/// Expands `{file}`, `{files}`, `{dir}` in a plugin's argument template.
+pub fn plugin_args(template: &str, files: &[PathBuf]) -> Vec<String> {
+    if template.trim().is_empty() {
+        return files.iter().map(|f| f.display().to_string()).collect();
+    }
+    let mut out = Vec::new();
+    for a in template.split_whitespace() {
+        if a == "{files}" {
+            out.extend(files.iter().map(|f| f.display().to_string()));
+        } else {
+            let first = files.first().map(|f| f.display().to_string()).unwrap_or_default();
+            let dir = files.first().and_then(|f| f.parent()).map(|d| d.display().to_string()).unwrap_or_default();
+            out.push(a.replace("{file}", &first).replace("{dir}", &dir));
+        }
+    }
+    out
+}
+
+fn launch(program: &str, args: &str, files: &[PathBuf]) -> std::io::Result<std::process::Child> {
+    let args = plugin_args(args, files);
     if cfg!(target_os = "macos") && program.trim_end_matches('/').ends_with(".app") {
-        std::process::Command::new("open").arg("-a").arg(program).args(files).spawn()
+        std::process::Command::new("open").arg("-a").arg(program).args(&args).spawn()
     } else {
-        std::process::Command::new(program).args(files).spawn()
+        std::process::Command::new(program).args(&args).spawn()
     }
 }
 
@@ -151,14 +173,14 @@ impl App {
         }
     }
 
-    pub(super) fn open_with(&mut self, program: Option<String>) {
+    pub(super) fn open_with(&mut self, program: Option<(String, String)>) {
         let files: Vec<PathBuf> = self.target_items().iter().map(|i| i.raw.clone().unwrap_or_else(|| i.display().to_path_buf())).collect();
         if files.is_empty() {
             return;
         }
         match program {
-            Some(p) => {
-                if let Err(e) = launch(&p, &files) {
+            Some((p, args)) => {
+                if let Err(e) = launch(&p, &args, &files) {
                     self.status = format!("Impossibile avviare {p}: {e}");
                 }
             }
@@ -263,6 +285,21 @@ impl App {
                 self.random_photo(&ctx);
             }
         });
+        ui.menu_button("Strumenti", |ui| {
+            if ui.button("Comandi…   Cmd+K").clicked() {
+                self.auto.palette = true;
+            }
+            if ui.button("Script…").clicked() {
+                self.auto.scripts_open = true;
+            }
+            let hot = self.auto.hot.is_some();
+            if ui.selectable_label(hot, "Cartella attiva (tethering)").on_hover_text("I nuovi scatti salvati nella cartella compaiono subito").clicked() {
+                self.toggle_hot_folder();
+            }
+            if let Some(h) = self.auto.hot.as_mut() {
+                ui.checkbox(&mut h.follow, "Mostra subito l'ultimo scatto");
+            }
+        });
         ui.menu_button("Foto", |ui| {
             if ui.add_enabled(has, egui::Button::new("Rinomina…   F2")).clicked() {
                 self.files.rename_open = true;
@@ -293,7 +330,7 @@ impl App {
             }
             for e in self.prefs.editors.clone() {
                 if ui.add_enabled(has, egui::Button::new(format!("Apri con {}", e.name))).clicked() {
-                    self.open_with(Some(e.program.clone()));
+                    self.open_with(Some((e.program.clone(), e.args.clone())));
                 }
             }
             if ui.button("Editor esterni…").clicked() {
@@ -601,6 +638,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Nome");
                 ui.text_edit_singleline(&mut ne.name);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Argomenti");
+                ui.add(egui::TextEdit::singleline(&mut ne.args).hint_text("vuoto = i file; oppure es. --open {files}"));
             });
             ui.horizontal(|ui| {
                 ui.label("Programma");

@@ -1,0 +1,351 @@
+//! Phase 11: one action registry behind the command palette, remote control and scripts;
+//! hot folder (tethered shooting) by polling the shown folder.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use egui::{Key, RichText};
+
+use super::{App, Mode, Zoom};
+use crate::meta::Label;
+use crate::{script, theme};
+
+/// Every action, with the text shown in the palette. Arguments follow the id after a space.
+pub const ACTIONS: &[(&str, &str)] = &[
+    ("next", "Foto successiva"),
+    ("prev", "Foto precedente"),
+    ("first", "Prima foto"),
+    ("last", "Ultima foto"),
+    ("view.grid", "Vista griglia"),
+    ("view.viewer", "Vista visore"),
+    ("view.compare", "Vista confronto"),
+    ("zoom.fit", "Adatta alla finestra"),
+    ("zoom.100", "Zoom 100%"),
+    ("fullscreen", "Schermo intero"),
+    ("select.all", "Seleziona tutto"),
+    ("select.none", "Deseleziona"),
+    ("rating.set 0", "Nessuna stella"),
+    ("rating.set 1", "1 stella"),
+    ("rating.set 2", "2 stelle"),
+    ("rating.set 3", "3 stelle"),
+    ("rating.set 4", "4 stelle"),
+    ("rating.set 5", "5 stelle"),
+    ("reject", "Scarta"),
+    ("label.set red", "Etichetta rossa"),
+    ("label.set yellow", "Etichetta gialla"),
+    ("label.set green", "Etichetta verde"),
+    ("label.set blue", "Etichetta blu"),
+    ("label.set purple", "Etichetta viola"),
+    ("label.set none", "Togli etichetta"),
+    ("tag.toggle", "Tag sì/no"),
+    ("rotate.cw", "Ruota a destra"),
+    ("rotate.ccw", "Ruota a sinistra"),
+    ("trash", "Sposta nel cestino"),
+    ("undo", "Annulla"),
+    ("redo", "Ripeti"),
+    ("loupe", "Lente 100%"),
+    ("clipping", "Luci/ombre bruciate"),
+    ("peaking", "Focus peaking"),
+    ("slideshow", "Slideshow"),
+    ("random", "Foto casuale"),
+    ("develop", "Sviluppa RAW (100% reale)"),
+    ("export", "Esporta…"),
+    ("print", "Stampa…"),
+    ("sheet", "Contact sheet PDF…"),
+    ("gallery", "Galleria web…"),
+    ("search", "Ricerca…"),
+    ("dupes", "Duplicati e raffiche…"),
+    ("ingest", "Importa da scheda…"),
+    ("rename", "Rinomina…"),
+    ("templates", "Modelli metadati…"),
+    ("hotfolder", "Cartella attiva (tethering) sì/no"),
+    ("open", "Apri cartella o file: open <percorso>"),
+    ("current", "Percorso della foto corrente"),
+    ("list", "Elenco delle foto mostrate"),
+];
+
+pub struct HotFolder {
+    known: HashSet<PathBuf>,
+    last: f64,
+    pub follow: bool,
+}
+
+#[derive(Default)]
+pub struct AutoUi {
+    pub palette: bool,
+    query: String,
+    pub hot: Option<HotFolder>,
+    script_log: Vec<String>,
+    pub scripts_open: bool,
+}
+
+fn scripts_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("Lucida").join("scripts"))
+}
+
+impl App {
+    /// Runs an action by id; the reply is what the remote client prints.
+    pub(super) fn run_action(&mut self, line: &str, ctx: &egui::Context) -> Result<String, String> {
+        let line = line.trim();
+        let (id, arg) = line.split_once(' ').map_or((line, ""), |(a, b)| (a, b.trim()));
+        let c = self.cursor as isize;
+        match id {
+            "next" => self.move_cursor(c + 1, false),
+            "prev" => self.move_cursor(c - 1, false),
+            "first" => self.move_cursor(0, false),
+            "last" => self.move_cursor(self.view.len() as isize - 1, false),
+            "view.grid" => self.mode = Mode::Grid,
+            "view.viewer" => self.mode = Mode::Viewer,
+            "view.compare" => self.mode = Mode::Compare,
+            "zoom.fit" => self.zoom = Zoom::Fit,
+            "zoom.100" => self.zoom = Zoom::Scale(1.0 / ctx.pixels_per_point()),
+            "fullscreen" => {
+                let f = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!f));
+            }
+            "select.all" => self.selection = self.view.iter().copied().collect(),
+            "select.none" => self.select_only_cursor(),
+            "select" => {
+                let p = PathBuf::from(arg);
+                let Some(pos) = self.view.iter().position(|&i| self.items[i].files().contains(&p)) else { return Err(format!("non trovata: {arg}")) };
+                let idx = self.view[pos];
+                // The first `select` of a script replaces the selection, the next ones extend it.
+                if !self.script_selecting {
+                    self.selection.clear();
+                    self.cursor = pos;
+                    self.script_selecting = true;
+                }
+                self.selection.insert(idx);
+            }
+            "rating.set" => self.set_rating(arg.parse::<i8>().map_err(|_| "stelle 0–5".to_string())?.clamp(-1, 5)),
+            "reject" => self.set_rating(-1),
+            "label.set" => {
+                let l = if arg == "none" { None } else { Some(Label::parse(arg).ok_or("colore sconosciuto")?) };
+                self.apply_change(crate::writer::Change { label: Some(l), ..Default::default() });
+            }
+            "tag.toggle" => self.toggle_tag(),
+            "rotate.cw" => self.rotate_targets(true),
+            "rotate.ccw" => self.rotate_targets(false),
+            "trash" => self.trash_targets(),
+            "undo" => self.undo_redo(true),
+            "redo" => self.undo_redo(false),
+            "loupe" => self.loupe = !self.loupe,
+            "clipping" => self.show_clip = !self.show_clip,
+            "peaking" => self.show_peak = !self.show_peak,
+            "slideshow" => self.toggle_slideshow(ctx),
+            "random" => self.random_photo(ctx),
+            "develop" => {
+                if let Some(idx) = self.current()
+                    && let Some(raw) = self.items[idx].raw.clone()
+                {
+                    self.full_req.insert(idx);
+                    self.loader.want(self.epoch, idx, raw, crate::loader::Kind::Develop);
+                }
+            }
+            "export" => self.output.open = Some(super::outputui::Task::Export),
+            "print" => self.print(ctx),
+            "sheet" => self.output.open = Some(super::outputui::Task::Sheet),
+            "gallery" => self.output.open = Some(super::outputui::Task::Gallery),
+            "search" => self.search.open = true,
+            "dupes" => self.dupes.open = true,
+            "ingest" => self.open_ingest(),
+            "rename" => self.files.rename_open = true,
+            "templates" => self.metaui.show_templates = true,
+            "hotfolder" => self.toggle_hot_folder(),
+            "open" => {
+                if arg.is_empty() {
+                    self.pick_folder();
+                } else {
+                    let p = PathBuf::from(arg);
+                    if !p.exists() {
+                        return Err(format!("non esiste: {arg}"));
+                    }
+                    self.open_path(&p);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+            "current" => return Ok(self.current().map(|i| self.items[i].display().display().to_string()).unwrap_or_default()),
+            "list" => return Ok(self.view.iter().map(|&i| self.items[i].display().display().to_string()).collect::<Vec<_>>().join("\n")),
+            "script" => {
+                let path = scripts_dir().ok_or("cartella script non disponibile")?.join(arg);
+                return self.run_script_file(&path, ctx);
+            }
+            _ => return Err(format!("azione sconosciuta: {id}")),
+        }
+        Ok("OK".into())
+    }
+
+    pub(super) fn poll_remote(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.remote_rx.clone() else { return };
+        while let Ok(req) = rx.try_recv() {
+            let answer = match self.run_action(&req.command, ctx) {
+                Ok(a) => a,
+                Err(e) => format!("ERR {e}"),
+            };
+            let _ = req.reply.send(answer);
+        }
+    }
+
+    fn run_script_file(&mut self, path: &std::path::Path, ctx: &egui::Context) -> Result<String, String> {
+        let src = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let photos: Vec<script::Photo> = self
+            .view
+            .iter()
+            .map(|&i| {
+                let m = self.metas.get(&i).copied().unwrap_or_default();
+                script::Photo {
+                    path: self.items[i].display().display().to_string(),
+                    name: self.items[i].name.clone(),
+                    rating: i64::from(m.rating),
+                    label: m.label.map(|l| l.xmp_name().to_lowercase()).unwrap_or_default(),
+                    tagged: m.tagged,
+                    date: self.dates.get(&i).cloned().unwrap_or_default(),
+                }
+            })
+            .collect();
+        let selection = self.view.iter().filter(|i| self.selection.contains(i)).map(|&i| self.items[i].display().display().to_string()).collect();
+        let out = script::run(&src, photos, Some(self.cursor), selection)?;
+        self.script_selecting = false;
+        let mut errors = Vec::new();
+        for a in &out.actions {
+            if let Err(e) = self.run_action(a, ctx) {
+                errors.push(e);
+            }
+        }
+        self.script_selecting = false;
+        self.auto.script_log = out.log.clone();
+        if let Some(e) = errors.first() {
+            return Err(format!("{} azioni non riuscite, la prima: {e}", errors.len()));
+        }
+        Ok(out.log.join("\n"))
+    }
+
+    pub(super) fn palette_window(&mut self, ctx: &egui::Context) {
+        if !self.auto.palette {
+            return;
+        }
+        let mut run: Option<String> = None;
+        let q = self.auto.query.to_lowercase();
+        let matches: Vec<(&str, &str)> = ACTIONS.iter().copied().filter(|(id, l)| q.is_empty() || id.contains(&q) || l.to_lowercase().contains(&q)).collect();
+        egui::Window::new("Comandi").title_bar(false).anchor(egui::Align2::CENTER_TOP, [0.0, 80.0]).fixed_size([460.0, 380.0]).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.auto.query).hint_text("Cerca un comando…  (Esc per chiudere)").desired_width(f32::INFINITY));
+            r.request_focus();
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                // A typed command with arguments ("open /path") runs as written.
+                run = Some(if self.auto.query.contains(' ') { self.auto.query.clone() } else { matches.first().map(|m| m.0.to_string()).unwrap_or_default() });
+            }
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for (id, label) in matches.iter().take(40) {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(false, *label).clicked() {
+                            run = Some(id.to_string());
+                        }
+                        ui.label(RichText::new(*id).small().color(theme::TEXT_DIM));
+                    });
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.auto.palette = false;
+        }
+        if let Some(cmd) = run.filter(|c| !c.is_empty()) {
+            self.auto.palette = false;
+            self.auto.query.clear();
+            if let Err(e) = self.run_action(&cmd, ctx) {
+                self.status = e;
+            }
+        }
+    }
+
+    pub(super) fn scripts_window(&mut self, ctx: &egui::Context) {
+        if !self.auto.scripts_open {
+            return;
+        }
+        let mut open = true;
+        let mut run = None;
+        let dir = scripts_dir();
+        egui::Window::new("Script").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            let Some(dir) = &dir else { return };
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rhai")).collect();
+            files.sort();
+            if files.is_empty() {
+                ui.label(RichText::new("Nessuno script. \"Crea esempio\" ne prepara uno da modificare.").color(theme::TEXT_DIM));
+            }
+            for f in &files {
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    if ui.button("Esegui").clicked() {
+                        run = Some(name.clone());
+                    }
+                    ui.label(&name);
+                });
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Crea esempio").clicked() {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = std::fs::write(dir.join("etichetta-migliori.rhai"), script::EXAMPLE);
+                }
+                if ui.button("Apri cartella").clicked() {
+                    let _ = std::fs::create_dir_all(dir);
+                    super::metaui::open_in_os(dir);
+                }
+            });
+            ui.label(RichText::new("API: items(), current(), selection(), action(\"…\"), select(path), log(testo). Le azioni sono quelle della palette (Cmd/Ctrl+K).").small().color(theme::TEXT_DIM));
+            for l in &self.auto.script_log {
+                ui.label(l);
+            }
+        });
+        if let Some(name) = run {
+            match self.run_action(&format!("script {name}"), ctx) {
+                Ok(msg) => self.status = if msg.is_empty() { format!("Script {name} eseguito") } else { msg },
+                Err(e) => self.status = format!("Script: {e}"),
+            }
+        }
+        if !open {
+            self.auto.scripts_open = false;
+        }
+    }
+
+    fn folder_files(&self) -> HashSet<PathBuf> {
+        self.folder.as_ref().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| crate::catalog::is_image_or_sidecar(p)).collect()).unwrap_or_default()
+    }
+
+    pub(super) fn toggle_hot_folder(&mut self) {
+        if self.auto.hot.take().is_some() {
+            self.status = "Cartella attiva disattivata".into();
+        } else if self.folder.is_some() {
+            self.auto.hot = Some(HotFolder { known: self.folder_files(), last: 0.0, follow: true });
+            self.status = "Cartella attiva: i nuovi scatti compaiono da soli".into();
+        }
+    }
+
+    /// Tethered shooting: the camera software saves into the shown folder; new files show up and
+    /// the viewer jumps to the latest one.
+    pub(super) fn hot_folder_tick(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some(h) = &self.auto.hot else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        if now - h.last < 1.0 {
+            return;
+        }
+        let files = self.folder_files();
+        let Some(h) = self.auto.hot.as_mut() else { return };
+        h.last = now;
+        let new: Vec<PathBuf> = files.difference(&h.known).cloned().collect();
+        if new.is_empty() {
+            return;
+        }
+        // Wait until the newest file has stopped growing (the camera may still be writing it).
+        let stable = new.iter().all(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_millis() > 600));
+        if !stable {
+            return;
+        }
+        h.known = files;
+        let follow = h.follow;
+        let newest = new.iter().filter(|p| !crate::catalog::ext_of(p).eq("xmp")).max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).cloned();
+        let mode = self.mode;
+        self.reload_folder(if follow { newest } else { None });
+        self.mode = if follow { Mode::Viewer } else { mode };
+        self.status = format!("{} nuovi file", new.len());
+    }
+}
