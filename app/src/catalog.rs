@@ -103,41 +103,32 @@ pub fn natural_key(s: &str) -> Vec<(u8, u64, String)> {
     out
 }
 
-pub fn scan(dir: &Path) -> io::Result<Scan> {
-    let mut subdirs = Vec::new();
-    let mut groups: BTreeMap<String, Item> = BTreeMap::new();
-    for entry in std::fs::read_dir(dir)? {
-        let Ok(entry) = entry else { continue };
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let Ok(ft) = entry.file_type() else { continue };
-        let is_dir = ft.is_dir() || (ft.is_symlink() && path.is_dir());
-        if is_dir {
-            subdirs.push(path);
+pub fn is_image_or_sidecar(p: &Path) -> bool {
+    let e = ext_of(p);
+    e == "xmp" || RAW_EXT.contains(&e.as_str()) || JPEG_EXT.contains(&e.as_str()) || OTHER_EXT.contains(&e.as_str())
+}
+
+/// Groups files that share folder and base name into items (RAW + JPEG + XMP → one item).
+pub fn group(paths: impl IntoIterator<Item = PathBuf>) -> Vec<Item> {
+    let mut groups: BTreeMap<(PathBuf, String), Item> = BTreeMap::new();
+    for path in paths {
+        if !is_image_or_sidecar(&path) {
             continue;
         }
         let ext = ext_of(&path);
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let key = stem.to_lowercase();
-        let is_xmp = ext == "xmp";
-        let kind_ok = is_xmp || RAW_EXT.contains(&ext.as_str()) || JPEG_EXT.contains(&ext.as_str()) || OTHER_EXT.contains(&ext.as_str());
-        if !kind_ok {
-            continue;
-        }
-        let item = groups.entry(key).or_insert_with(|| Item {
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let item = groups.entry((dir.clone(), stem.to_lowercase())).or_insert_with(|| Item {
             name: String::new(),
             stem: stem.clone(),
-            dir: dir.to_path_buf(),
+            dir,
             jpeg: None,
             raw: None,
             other: None,
             sidecar: None,
             modified: None,
         });
-        if is_xmp {
+        if ext == "xmp" {
             item.sidecar = Some(path);
         } else if JPEG_EXT.contains(&ext.as_str()) {
             item.jpeg.get_or_insert(path);
@@ -157,6 +148,33 @@ pub fn scan(dir: &Path) -> io::Result<Scan> {
         })
         .collect();
     items.sort_by_cached_key(|i| natural_key(&i.name));
+    items
+}
+
+pub fn scan(dir: &Path) -> io::Result<Scan> {
+    let mut subdirs = Vec::new();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() || (ft.is_symlink() && path.is_dir()) {
+            subdirs.push(path);
+        } else {
+            files.push(path);
+        }
+    }
+    let items = group(files);
     subdirs.sort_by_cached_key(|p| natural_key(&p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
     Ok(Scan { subdirs, items })
+}
+
+impl Item {
+    /// Every file of the group, sidecar included.
+    pub fn files(&self) -> Vec<PathBuf> {
+        [&self.jpeg, &self.raw, &self.other, &self.sidecar].into_iter().flatten().cloned().collect()
+    }
 }

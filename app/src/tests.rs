@@ -47,7 +47,7 @@ fn reads_rating_from_sidecar_before_embedded() {
     std::fs::write(dir.path().join("a.xmp"), "<x:xmpmeta><rdf:Description xmp:Rating=\"5\" xmp:Label=\"Blue\"/></x:xmpmeta>").unwrap();
     std::fs::write(dir.path().join("b.jpg"), b"\xFF\xD8<x:xmpmeta xmp:Rating=\"2\"></x:xmpmeta>").unwrap();
     let scan = catalog::scan(dir.path()).unwrap();
-    assert_eq!(meta::read_item(&scan.items[0]), meta::Meta { rating: 5, label: Some(meta::Label::Blue), tagged: false });
+    assert_eq!(meta::read_item(&scan.items[0]), meta::Meta { rating: 5, label: Some(meta::Label::Blue), tagged: false, orientation: None });
     assert_eq!(meta::read_item(&scan.items[1]).rating, 2);
 }
 
@@ -93,14 +93,14 @@ fn writes_rating_label_tag_into_jpeg_and_sidecar() {
     let before = decode::full(&jpg).unwrap().screen;
     let scan = catalog::scan(dir.path()).unwrap();
     let item = &scan.items[0];
-    let change = Change { rating: Some(4), label: Some(Some(meta::Label::Yellow)), tagged: Some(true) };
+    let change = Change { rating: Some(4), label: Some(Some(meta::Label::Yellow)), tagged: Some(true), orientation: None };
     for t in item.write_targets() {
         write_target(&t, &change).unwrap();
     }
     // The sidecar now exists; rescan so the item knows it.
     let scan = catalog::scan(dir.path()).unwrap();
     let m = meta::read_item(&scan.items[0]);
-    assert_eq!(m, meta::Meta { rating: 4, label: Some(meta::Label::Yellow), tagged: true });
+    assert_eq!(m, meta::Meta { rating: 4, label: Some(meta::Label::Yellow), tagged: true, orientation: None });
     // The JPEG carries the same values, and its pixels are unchanged.
     let bytes = std::fs::read(&jpg).unwrap();
     let x = crate::jpegmeta::read_xmp(&bytes).unwrap();

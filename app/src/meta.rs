@@ -63,6 +63,8 @@ pub struct Meta {
     pub label: Option<Label>,
     /// Photo Mechanic style binary tag (`photomechanic:Tagged`).
     pub tagged: bool,
+    /// Orientation set by the user (`tiff:Orientation` in XMP), overriding the file's own.
+    pub orientation: Option<u8>,
 }
 
 /// Locates an XMP packet inside arbitrary bytes.
@@ -106,10 +108,11 @@ pub fn parse_xmp(xmp: &str) -> Option<Meta> {
     let rating = xmp_value(xmp, "xmp:Rating").and_then(|v| v.parse::<f32>().ok()).map(|r| r.round().clamp(-1.0, 5.0) as i8);
     let label = xmp_value(xmp, "xmp:Label").and_then(|v| Label::parse(&v));
     let tagged = xmp_value(xmp, "photomechanic:Tagged").map(|v| v.eq_ignore_ascii_case("true"));
-    if rating.is_none() && label.is_none() && tagged.is_none() {
+    let orientation = xmp_value(xmp, "tiff:Orientation").and_then(|v| v.parse::<u8>().ok()).filter(|o| (1..=8).contains(o));
+    if rating.is_none() && label.is_none() && tagged.is_none() && orientation.is_none() {
         return None;
     }
-    Some(Meta { rating: rating.unwrap_or(0), label, tagged: tagged.unwrap_or(false) })
+    Some(Meta { rating: rating.unwrap_or(0), label, tagged: tagged.unwrap_or(false), orientation })
 }
 
 fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
@@ -174,9 +177,9 @@ mod tests {
     #[test]
     fn attribute_and_element_forms() {
         let a = r#"<x:xmpmeta><rdf:Description xmp:Rating="4" xmp:Label="Green"/></x:xmpmeta>"#;
-        assert_eq!(parse_xmp(a), Some(Meta { rating: 4, label: Some(Label::Green), tagged: false }));
+        assert_eq!(parse_xmp(a), Some(Meta { rating: 4, label: Some(Label::Green), tagged: false, orientation: None }));
         let b = "<x:xmpmeta><xmp:Rating>2</xmp:Rating><xmp:Label>Rosso</xmp:Label></x:xmpmeta>";
-        assert_eq!(parse_xmp(b), Some(Meta { rating: 2, label: Some(Label::Red), tagged: false }));
+        assert_eq!(parse_xmp(b), Some(Meta { rating: 2, label: Some(Label::Red), tagged: false, orientation: None }));
         let c = r#"<x:xmpmeta><rdf:Description MicrosoftPhoto:Rating="80" xmp:Rating='-1'/></x:xmpmeta>"#;
         assert_eq!(parse_xmp(c).unwrap().rating, -1);
         assert_eq!(parse_xmp("<x:xmpmeta></x:xmpmeta>"), None);

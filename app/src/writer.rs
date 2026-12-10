@@ -16,11 +16,12 @@ pub struct Change {
     pub rating: Option<i8>,
     pub label: Option<Option<Label>>,
     pub tagged: Option<bool>,
+    pub orientation: Option<u8>,
 }
 
 impl Change {
     pub fn full(m: Meta) -> Self {
-        Self { rating: Some(m.rating), label: Some(m.label), tagged: Some(m.tagged) }
+        Self { rating: Some(m.rating), label: Some(m.label), tagged: Some(m.tagged), orientation: m.orientation }
     }
 
     pub fn applied(&self, mut m: Meta) -> Meta {
@@ -32,6 +33,9 @@ impl Change {
         }
         if let Some(t) = self.tagged {
             m.tagged = t;
+        }
+        if let Some(o) = self.orientation {
+            m.orientation = Some(o);
         }
         m
     }
@@ -46,6 +50,9 @@ impl Change {
         }
         if let Some(t) = self.tagged {
             x = xmp::set(&x, xmp::TAGGED, t.then_some("True"))?;
+        }
+        if let Some(o) = self.orientation {
+            x = xmp::set(&x, xmp::ORIENTATION, Some(&o.to_string()))?;
         }
         Ok(x)
     }
@@ -90,7 +97,17 @@ impl Writer {
                     };
                     let apply = |x: String| -> Result<String, String> { crate::iptc::apply_edits(job.change.apply_xmp(x)?, &edits) };
                     for t in &job.targets {
-                        if let Err(err) = write_with(t, &apply) {
+                        let mut res = write_with(t, &apply);
+                        // A JPEG's EXIF orientation is patched too, so every viewer agrees.
+                        if res.is_ok()
+                            && let Some(o) = job.change.orientation
+                            && catalog::is_jpeg(t)
+                            && let Ok(bytes) = std::fs::read(t)
+                            && let Some(out) = jpegmeta::patch_exif_orientation(&bytes, o)
+                        {
+                            res = atomic_write(t, &out);
+                        }
+                        if let Err(err) = res {
                             log::error!("{}: {err}", t.display());
                             outcome = Outcome::Failed { epoch: job.epoch, path: t.clone(), err };
                         }

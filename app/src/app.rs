@@ -10,6 +10,7 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
+mod files;
 mod metaui;
 
 use crate::catalog::{self, Item};
@@ -33,6 +34,13 @@ struct Prefs {
     auto_advance: bool,
     sort: Sort,
     recent_keywords: Vec<String>,
+    sort_dests: Vec<PathBuf>,
+    sort_copy: bool,
+    editors: Vec<files::Editor>,
+    ingest_dest: String,
+    ingest_subfolder: String,
+    ingest_rename: String,
+    ingest_backup: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,12 +85,24 @@ impl KindFilter {
     }
 }
 
-/// One undoable edit: for each item, the metadata before and after.
-type UndoEntry = Vec<(usize, Meta, Meta)>;
+/// One undoable action: metadata edits (item, before, after) or file operations.
+enum Action {
+    Meta(Vec<(usize, Meta, Meta)>),
+    Files(crate::fileops::Done),
+}
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true, auto_advance: false, sort: Sort::Name, recent_keywords: Vec::new() }
+        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true, auto_advance: false, sort: Sort::Name,
+            recent_keywords: Vec::new(),
+            sort_dests: Vec::new(),
+            sort_copy: false,
+            editors: Vec::new(),
+            ingest_dest: String::new(),
+            ingest_subfolder: String::new(),
+            ingest_rename: String::new(),
+            ingest_backup: String::new(),
+        }
     }
 }
 
@@ -132,8 +152,10 @@ pub struct App {
     dates: HashMap<usize, String>,
     writer: Writer,
     pending_writes: usize,
-    undo: Vec<UndoEntry>,
-    redo: Vec<UndoEntry>,
+    undo: Vec<Action>,
+    redo: Vec<Action>,
+    files: files::FilesUi,
+    collection: Option<String>,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -179,6 +201,8 @@ impl App {
             pending_writes: 0,
             undo: Vec::new(),
             redo: Vec::new(),
+            files: files::FilesUi::default(),
+            collection: None,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -226,6 +250,15 @@ impl App {
                 return;
             }
         };
+        self.prefs.recent.retain(|r| r != &dir);
+        self.prefs.recent.insert(0, dir.clone());
+        self.prefs.recent.truncate(MAX_RECENT);
+        self.set_items(scan.items, scan.subdirs, Some(dir), select);
+    }
+
+    /// Replaces the shown items (a folder or a collection) and resets every per-item cache.
+    fn set_items(&mut self, items: Vec<Item>, subdirs: Vec<PathBuf>, folder: Option<PathBuf>, select: Option<PathBuf>) {
+        self.collection = None;
         self.epoch += 1;
         self.loader.reset(self.epoch);
         self.thumbs.clear();
@@ -236,17 +269,15 @@ impl App {
         self.metas.clear();
         self.dates.clear();
         self.metaui.invalidate();
-        self.undo.clear();
+        // Item indices change: metadata undo no longer applies, file operations still do.
+        self.undo.retain(|a| matches!(a, Action::Files(_)));
         self.redo.clear();
         self.selection.clear();
         self.anchor = None;
-        self.items = scan.items;
-        self.subdirs = scan.subdirs;
+        self.items = items;
+        self.subdirs = subdirs;
         self.loader.scan_meta(self.epoch, self.items.clone());
-        self.prefs.recent.retain(|r| r != &dir);
-        self.prefs.recent.insert(0, dir.clone());
-        self.prefs.recent.truncate(MAX_RECENT);
-        self.folder = Some(dir);
+        self.folder = folder;
         self.cursor = 0;
         self.rebuild_view();
         if let Some(sel) = select {
@@ -392,7 +423,7 @@ impl App {
 
     fn apply_change(&mut self, change: Change) {
         let targets = self.edit_targets();
-        let mut entry: UndoEntry = Vec::new();
+        let mut entry = Vec::new();
         for idx in targets.iter().copied() {
             let before = self.metas.get(&idx).copied().unwrap_or_default();
             let after = change.applied(before);
@@ -406,7 +437,7 @@ impl App {
         if entry.is_empty() {
             return;
         }
-        self.undo.push(entry);
+        self.undo.push(Action::Meta(entry));
         self.redo.clear();
         let n = targets.len();
         if self.filter_active() || matches!(self.prefs.sort, Sort::Rating | Sort::Label) {
@@ -419,16 +450,30 @@ impl App {
     }
 
     fn undo_redo(&mut self, undo: bool) {
-        let Some(entry) = (if undo { self.undo.pop() } else { self.redo.pop() }) else { return };
-        for &(idx, before, after) in &entry {
-            let m = if undo { before } else { after };
-            self.metas.insert(idx, m);
-            self.write(idx, Change::full(m));
-        }
-        self.status = format!("{} {} foto", if undo { "Annullato su" } else { "Ripristinato su" }, entry.len());
-        if undo { self.redo.push(entry) } else { self.undo.push(entry) }
-        if self.filter_active() {
-            self.rebuild_view();
+        let Some(action) = (if undo { self.undo.pop() } else { self.redo.pop() }) else { return };
+        match action {
+            Action::Meta(entry) => {
+                for &(idx, before, after) in &entry {
+                    let m = if undo { before } else { after };
+                    self.metas.insert(idx, m);
+                    self.write(idx, Change::full(m));
+                }
+                self.status = format!("{} {} foto", if undo { "Annullato su" } else { "Ripristinato su" }, entry.len());
+                if undo { self.redo.push(Action::Meta(entry)) } else { self.undo.push(Action::Meta(entry)) }
+                if self.filter_active() {
+                    self.rebuild_view();
+                }
+            }
+            Action::Files(done) if undo => {
+                let errors = crate::fileops::undo(&done);
+                self.status = match errors.first() {
+                    Some(e) => format!("Annullamento incompleto: {e}"),
+                    None => "Operazione sui file annullata".into(),
+                };
+                let back = done.moved.first().map(|(from, _)| from.clone());
+                self.reload_folder(back);
+            }
+            Action::Files(_) => self.status = "Le operazioni sui file non si possono ripetere".into(),
         }
     }
 
@@ -545,7 +590,7 @@ impl App {
             self.paste_metadata();
             return;
         }
-        if cmd && pressed(Key::I) {
+        if cmd && !shift && pressed(Key::I) {
             self.prefs.show_info = true;
             self.metaui.tab = metaui::RightTab::Metadata;
             return;
@@ -555,11 +600,39 @@ impl App {
             self.metaui.tab = metaui::RightTab::Keywords;
             return;
         }
+        if cmd && pressed(Key::Backspace) {
+            self.trash_targets();
+            return;
+        }
+        if cmd && pressed(Key::OpenBracket) {
+            self.rotate_targets(false);
+            return;
+        }
+        if cmd && pressed(Key::CloseBracket) {
+            self.rotate_targets(true);
+            return;
+        }
+        if cmd && shift && pressed(Key::I) {
+            self.open_ingest();
+            return;
+        }
         if cmd && pressed(Key::Z) {
             self.undo_redo(!shift);
             return;
         }
         if cmd {
+            return;
+        }
+        if pressed(Key::F2) {
+            self.files.rename_open = true;
+        }
+        let alt = ctx.input(|i| i.modifiers.alt);
+        if alt {
+            for (n, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].into_iter().enumerate() {
+                if pressed(k) {
+                    self.sort_manager_key(n);
+                }
+            }
             return;
         }
         for (k, r) in [(Key::Num0, 0i8), (Key::Num1, 1), (Key::Num2, 2), (Key::Num3, 3), (Key::Num4, 4), (Key::Num5, 5)] {
@@ -648,7 +721,9 @@ impl App {
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Lucida").strong().size(15.0));
-            ui.add_space(12.0);
+            ui.add_space(8.0);
+            self.menus(ui);
+            ui.add_space(8.0);
             if ui.button("Apri cartella…").on_hover_text("Cmd/Ctrl+O").clicked() {
                 self.pick_folder();
             }
@@ -775,6 +850,11 @@ impl App {
                 }
                 ui.add_space(14.0);
             }
+            if let Some(c) = &self.collection {
+                ui.label(egui::RichText::new("COLLEZIONE").small().color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(c).strong());
+                ui.add_space(14.0);
+            }
             ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM));
             for r in &self.prefs.recent {
                 let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
@@ -787,6 +867,11 @@ impl App {
         if let Some(p) = open {
             self.open_folder(p, None);
         }
+    }
+
+    fn left_panel(&mut self, ui: &mut Ui) {
+        egui::Panel::bottom("sortmgr").resizable(false).frame(Frame::new()).show(ui, |ui| self.sort_manager(ui));
+        self.folders_panel(ui);
     }
 
     // ----- info panel -------------------------------------------------------------------------
@@ -852,7 +937,7 @@ impl App {
             ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM));
             egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 if let Some(full) = self.fulls.get(&idx) {
-                    let d = paint::oriented_size(full.size, full.orientation);
+                    let d = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
                     ui.label(egui::RichText::new("Pixel").color(theme::TEXT_DIM));
                     ui.label(format!("{:.0} × {:.0}", d.x, d.y));
                     ui.end_row();
@@ -978,8 +1063,8 @@ impl App {
         let img_area = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(side - 12.0, side - 12.0));
         let item = &self.items[idx];
         if let Some(t) = self.thumbs.get(&idx) {
-            let r = paint::fit_rect(img_area, paint::oriented_size(t.size, t.orientation));
-            paint::image(p, t.tex.id(), r, t.orientation, Color32::WHITE);
+            let r = paint::fit_rect(img_area, paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
+            paint::image(p, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if self.failed.contains_key(&idx) {
             p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM);
         } else {
@@ -1046,7 +1131,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let painter = ui.painter_at(rect);
         if let Some(full) = self.fulls.get(&idx) {
-            let disp = paint::oriented_size(full.size, full.orientation);
+            let disp = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
             let fit = (rect.width() / disp.x).min(rect.height() / disp.y).min(1.0 / ppp);
             let mut scale = match self.zoom {
                 Zoom::Fit => fit,
@@ -1086,10 +1171,10 @@ impl App {
                 Some(f) if size.x.max(size.y) * ppp > screen_long * 1.02 => f,
                 _ => &full.screen,
             };
-            paint::image(&painter, tex.id(), img_rect, full.orientation, Color32::WHITE);
+            paint::image(&painter, tex.id(), img_rect, ov(&self.metas, idx, full.orientation), Color32::WHITE);
         } else if let Some(t) = self.thumbs.get(&idx) {
-            let r = paint::fit_rect(rect.shrink(16.0), paint::oriented_size(t.size, t.orientation));
-            paint::image(&painter, t.tex.id(), r, t.orientation, Color32::WHITE);
+            let r = paint::fit_rect(rect.shrink(16.0), paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
+            paint::image(&painter, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if let Some(err) = self.failed.get(&idx) {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), theme::TEXT_DIM);
         }
@@ -1142,8 +1227,8 @@ impl App {
                     let selected = self.selection.contains(&idx);
                     p.rect_filled(rect, CornerRadius::same(4), if selected { theme::CELL_SELECTED } else { theme::CELL });
                     if let Some(t) = self.thumbs.get(&idx) {
-                        let r = paint::fit_rect(rect.shrink(3.0), paint::oriented_size(t.size, t.orientation));
-                        paint::image(p, t.tex.id(), r, t.orientation, Color32::WHITE);
+                        let r = paint::fit_rect(rect.shrink(3.0), paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
+                        paint::image(p, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
                     }
                     if let Some(l) = self.metas.get(&idx).and_then(|m| m.label) {
                         p.circle_filled(rect.right_bottom() + vec2(-7.0, -7.0), 4.0, l.color());
@@ -1165,6 +1250,11 @@ impl App {
     }
 }
 
+/// Orientation to display: the user's (XMP) when set, else the file's.
+fn ov(metas: &HashMap<usize, Meta>, idx: usize, file: u8) -> u8 {
+    metas.get(&idx).and_then(|m| m.orientation).unwrap_or(file)
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1174,6 +1264,7 @@ impl eframe::App for App {
         self.request_fulls();
         self.sync_meta_editor();
         self.templates_window(&ctx);
+        self.file_windows(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode == Mode::Viewer);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
@@ -1181,7 +1272,7 @@ impl eframe::App for App {
             egui::Panel::top("top").frame(bar(theme::CHROME)).show(ui, |ui| self.top_bar(ui));
             egui::Panel::bottom("status").frame(bar(theme::CHROME)).show(ui, |ui| self.status_bar(ui));
             if self.prefs.show_folders {
-                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL)).show(ui, |ui| self.folders_panel(ui));
+                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL)).show(ui, |ui| self.left_panel(ui));
             }
             if self.prefs.show_info {
                 egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.right_panel(ui));

@@ -115,6 +115,51 @@ pub fn replace_xmp(b: &[u8], packet: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Rewrites the EXIF Orientation tag (IFD0, 0x0112) in place: same size, nothing else moves.
+/// Returns `None` when the JPEG has no EXIF orientation tag to patch.
+pub fn patch_exif_orientation(b: &[u8], value: u8) -> Option<Vec<u8>> {
+    let (segs, _) = segments(b).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE1 && b[s.payload.clone()].starts_with(b"Exif\0\0"))?;
+    let tiff = s.payload.start + 6;
+    let le = match b.get(tiff..tiff + 2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| -> Option<u16> {
+        let x = [*b.get(o)?, *b.get(o + 1)?];
+        Some(if le { u16::from_le_bytes(x) } else { u16::from_be_bytes(x) })
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        let x = [*b.get(o)?, *b.get(o + 1)?, *b.get(o + 2)?, *b.get(o + 3)?];
+        Some(if le { u32::from_le_bytes(x) } else { u32::from_be_bytes(x) })
+    };
+    let ifd0 = tiff + u32_at(tiff + 4)? as usize;
+    let count = usize::from(u16_at(ifd0)?);
+    for i in 0..count.min(512) {
+        let e = ifd0 + 2 + i * 12;
+        if e + 12 > s.payload.end {
+            return None;
+        }
+        if u16_at(e)? == 0x0112 && u16_at(e + 2)? == 3 {
+            let mut out = b.to_vec();
+            let v = u16::from(value);
+            let bytes = if le { v.to_le_bytes() } else { v.to_be_bytes() };
+            out[e + 8..e + 10].copy_from_slice(&bytes);
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// EXIF orientation after rotating the displayed image 90° clockwise / counter-clockwise.
+pub fn rotate_orientation(o: u8, clockwise: bool) -> u8 {
+    const CW: [u8; 9] = [6, 6, 7, 8, 5, 2, 3, 4, 1];
+    const CCW: [u8; 9] = [8, 8, 5, 6, 7, 4, 1, 2, 3];
+    let i = usize::from(o.min(8));
+    if clockwise { CW[i] } else { CCW[i] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +192,40 @@ mod tests {
             let pos = segs.iter().position(|s| is_xmp(&two, s)).unwrap();
             assert_eq!(pos, if exif { 2 } else { 1 });
         }
+    }
+
+    #[test]
+    fn rotation_table_round_trips() {
+        for o in 1..=8 {
+            assert_eq!(rotate_orientation(rotate_orientation(o, true), false), o);
+            let mut x = o;
+            for _ in 0..4 {
+                x = rotate_orientation(x, true);
+            }
+            assert_eq!(x, o);
+        }
+        assert_eq!(rotate_orientation(1, true), 6);
+    }
+
+    #[test]
+    fn patches_orientation_in_generated_jpeg() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("o.jpg");
+        image::RgbImage::from_pixel(32, 16, image::Rgb([1, 2, 3])).save(&p).unwrap();
+        // Add a minimal EXIF APP1 with Orientation = 1 (little endian).
+        let src = std::fs::read(&p).unwrap();
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0".to_vec();
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        seg.append(&mut exif);
+        let mut j = src[..2].to_vec();
+        j.extend_from_slice(&seg);
+        j.extend_from_slice(&src[2..]);
+        let out = patch_exif_orientation(&j, 6).unwrap();
+        assert_eq!(out.len(), j.len());
+        let e = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&out)).unwrap();
+        assert_eq!(e.get_field(exif::Tag::Orientation, exif::In::PRIMARY).unwrap().value.get_uint(0), Some(6));
+        assert!(patch_exif_orientation(&src, 6).is_none(), "no EXIF → nothing to patch");
     }
 
     #[test]

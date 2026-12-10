@@ -21,6 +21,7 @@ pub struct Prop {
 
 pub const RATING: Prop = Prop { ns: NS_XMP, prefix: "xmp", name: "Rating" };
 pub const LABEL: Prop = Prop { ns: NS_XMP, prefix: "xmp", name: "Label" };
+pub const ORIENTATION: Prop = Prop { ns: "http://ns.adobe.com/tiff/1.0/", prefix: "tiff", name: "Orientation" };
 pub const TAGGED: Prop = Prop { ns: NS_PM, prefix: "photomechanic", name: "Tagged" };
 
 /// A new, empty `x:xmpmeta` element with one `rdf:Description`.

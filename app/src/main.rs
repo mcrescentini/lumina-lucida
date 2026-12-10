@@ -4,6 +4,8 @@ mod app;
 mod catalog;
 mod codes;
 mod decode;
+mod fileops;
+mod ingest;
 mod iptc;
 mod jpegmeta;
 mod loader;
