@@ -1,0 +1,24 @@
+[package]
+name = "lucida-raw"
+description = "Camera raw parser, used here for embedded JPEG previews. Copied from PhotoSplice (MIT OR Apache-2.0)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+corpus = []
+testgen = ["dep:image"]
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+zune-jpeg = "0.5"
+zune-core = "0.5"
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"
+jxl-oxide = { version = "=0.12.6", default-features = false, features = ["rayon"] }
+
+[dev-dependencies]
+lucida-raw = { path = ".", features = ["testgen"] }

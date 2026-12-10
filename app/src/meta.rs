@@ -1,0 +1,162 @@
+//! Reading rating and colour label from XMP (sidecar first, then embedded packet).
+
+use std::io::Read;
+use std::path::Path;
+
+use egui::Color32;
+
+use crate::catalog::{self, Item};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl Label {
+    pub const ALL: [Label; 5] = [Label::Red, Label::Yellow, Label::Green, Label::Blue, Label::Purple];
+
+    /// The value Lightroom, Bridge and Photo Mechanic write to `xmp:Label`.
+    pub fn xmp_name(self) -> &'static str {
+        match self {
+            Label::Red => "Red",
+            Label::Yellow => "Yellow",
+            Label::Green => "Green",
+            Label::Blue => "Blue",
+            Label::Purple => "Purple",
+        }
+    }
+
+    pub fn italian(self) -> &'static str {
+        match self {
+            Label::Red => "Rosso",
+            Label::Yellow => "Giallo",
+            Label::Green => "Verde",
+            Label::Blue => "Blu",
+            Label::Purple => "Viola",
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        match self {
+            Label::Red => Color32::from_rgb(0xE5, 0x48, 0x4D),
+            Label::Yellow => Color32::from_rgb(0xF2, 0xC9, 0x4C),
+            Label::Green => Color32::from_rgb(0x4C, 0xC3, 0x6B),
+            Label::Blue => Color32::from_rgb(0x4C, 0x8D, 0xF2),
+            Label::Purple => Color32::from_rgb(0xA8, 0x6C, 0xE8),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Label> {
+        let s = s.trim().to_ascii_lowercase();
+        Label::ALL.into_iter().find(|l| l.xmp_name().to_ascii_lowercase() == s || l.italian().to_ascii_lowercase() == s)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Meta {
+    /// 0..=5, -1 = rejected.
+    pub rating: i8,
+    pub label: Option<Label>,
+}
+
+/// Locates an XMP packet inside arbitrary bytes.
+pub fn find_xmp(bytes: &[u8]) -> Option<&str> {
+    let start = memchr::memmem::find(bytes, b"<x:xmpmeta")?;
+    let end_tag = b"</x:xmpmeta>";
+    let end = memchr::memmem::find(&bytes[start..], end_tag)? + start + end_tag.len();
+    std::str::from_utf8(&bytes[start..end]).ok()
+}
+
+/// Value of an XMP property written either as attribute (`xmp:Rating="3"`) or element (`<xmp:Rating>3</xmp:Rating>`).
+pub fn xmp_value(xmp: &str, name: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(pos) = xmp[from..].find(name) {
+        let at = from + pos;
+        let rest = &xmp[at + name.len()..];
+        from = at + name.len();
+        // Must be a whole name: the previous char is whitespace, '<' or '/'.
+        let prev = xmp[..at].chars().next_back();
+        if !matches!(prev, Some(c) if c.is_whitespace() || c == '<') {
+            continue;
+        }
+        let rest_trim = rest.trim_start();
+        if let Some(r) = rest_trim.strip_prefix('=') {
+            let r = r.trim_start();
+            let q = r.chars().next()?;
+            if q == '"' || q == '\'' {
+                let body = &r[1..];
+                let end = body.find(q)?;
+                return Some(body[..end].to_string());
+            }
+        } else if let Some(r) = rest.strip_prefix('>') {
+            let end = r.find('<')?;
+            return Some(r[..end].trim().to_string());
+        }
+    }
+    None
+}
+
+pub fn parse_xmp(xmp: &str) -> Option<Meta> {
+    let rating = xmp_value(xmp, "xmp:Rating").and_then(|v| v.parse::<f32>().ok()).map(|r| r.round().clamp(-1.0, 5.0) as i8);
+    let label = xmp_value(xmp, "xmp:Label").and_then(|v| Label::parse(&v));
+    if rating.is_none() && label.is_none() {
+        return None;
+    }
+    Some(Meta { rating: rating.unwrap_or(0), label })
+}
+
+fn read_head(path: &Path, max: usize) -> Option<Vec<u8>> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(max.min(1 << 20));
+    f.take(max as u64).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Rating and label for an item: sidecar XMP, then the JPEG's embedded XMP, then the RAW's.
+pub fn read_item(item: &Item) -> Meta {
+    if let Some(s) = &item.sidecar
+        && let Ok(text) = std::fs::read_to_string(s)
+        && let Some(m) = parse_xmp(&text)
+    {
+        return m;
+    }
+    for p in [&item.jpeg, &item.other, &item.raw].into_iter().flatten() {
+        // XMP sits in the first APP1 segments of a JPEG, and near the start of TIFF-based raws.
+        let max = if catalog::is_raw(p) { 4 << 20 } else { 512 << 10 };
+        if let Some(head) = read_head(p, max)
+            && let Some(x) = find_xmp(&head)
+            && let Some(m) = parse_xmp(x)
+        {
+            return m;
+        }
+    }
+    Meta::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attribute_and_element_forms() {
+        let a = r#"<x:xmpmeta><rdf:Description xmp:Rating="4" xmp:Label="Green"/></x:xmpmeta>"#;
+        assert_eq!(parse_xmp(a), Some(Meta { rating: 4, label: Some(Label::Green) }));
+        let b = "<x:xmpmeta><xmp:Rating>2</xmp:Rating><xmp:Label>Rosso</xmp:Label></x:xmpmeta>";
+        assert_eq!(parse_xmp(b), Some(Meta { rating: 2, label: Some(Label::Red) }));
+        let c = r#"<x:xmpmeta><rdf:Description MicrosoftPhoto:Rating="80" xmp:Rating='-1'/></x:xmpmeta>"#;
+        assert_eq!(parse_xmp(c).unwrap().rating, -1);
+        assert_eq!(parse_xmp("<x:xmpmeta></x:xmpmeta>"), None);
+    }
+
+    #[test]
+    fn finds_packet_in_bytes() {
+        let mut b = vec![0u8; 100];
+        b.extend_from_slice(b"<x:xmpmeta xmp:Rating=\"5\"></x:xmpmeta>");
+        b.extend_from_slice(&[0xFF; 10]);
+        assert_eq!(parse_xmp(find_xmp(&b).unwrap()).unwrap().rating, 5);
+    }
+}

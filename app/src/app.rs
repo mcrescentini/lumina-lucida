@@ -1,0 +1,901 @@
+//! The application: state, background results, keyboard, and the four areas of the window
+//! (top bar, folders panel, content area with grid or viewer, info panel).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, Vec2, pos2, vec2,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::{self, Item};
+use crate::decode::{FullData, ThumbData};
+use crate::loader::{Done, Kind, Loader};
+use crate::meta::{Label, Meta};
+use crate::paint;
+use crate::theme;
+
+const MAX_THUMBS: usize = 3000;
+const MAX_RECENT: usize = 12;
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Prefs {
+    recent: Vec<PathBuf>,
+    thumb_size: f32,
+    show_info: bool,
+    show_folders: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { recent: Vec::new(), thumb_size: 170.0, show_info: true, show_folders: true }
+    }
+}
+
+struct Thumb {
+    tex: TextureHandle,
+    orientation: u8,
+    size: [usize; 2],
+}
+
+struct Full {
+    screen: TextureHandle,
+    full: Option<TextureHandle>,
+    orientation: u8,
+    size: [usize; 2],
+    source: String,
+    exif: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Grid,
+    Viewer,
+}
+
+/// Viewer zoom: fit the window, or a fixed number of points per image pixel.
+#[derive(Clone, Copy, PartialEq)]
+enum Zoom {
+    Fit,
+    Scale(f32),
+}
+
+pub struct App {
+    prefs: Prefs,
+    folder: Option<PathBuf>,
+    subdirs: Vec<PathBuf>,
+    items: Vec<Item>,
+    /// Filtered, ordered item indices.
+    view: Vec<usize>,
+    /// Position in `view`.
+    cursor: usize,
+    selection: BTreeSet<usize>,
+    anchor: Option<usize>,
+    epoch: u64,
+    metas: HashMap<usize, Meta>,
+    thumbs: HashMap<usize, Thumb>,
+    thumb_req: HashSet<usize>,
+    fulls: HashMap<usize, Full>,
+    full_req: HashSet<usize>,
+    failed: HashMap<usize, String>,
+    loader: Loader,
+    mode: Mode,
+    zoom: Zoom,
+    pan: Vec2,
+    shown_scale: f32,
+    shown_item: Option<usize>,
+    min_rating: i8,
+    label_filter: Option<Label>,
+    scroll_grid: bool,
+    scroll_strip: bool,
+    grid_cols: usize,
+    grid_offset: f32,
+    grid_view_h: f32,
+    status: String,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let mut app = Self {
+            prefs,
+            folder: None,
+            subdirs: Vec::new(),
+            items: Vec::new(),
+            view: Vec::new(),
+            cursor: 0,
+            selection: BTreeSet::new(),
+            anchor: None,
+            epoch: 0,
+            metas: HashMap::new(),
+            thumbs: HashMap::new(),
+            thumb_req: HashSet::new(),
+            fulls: HashMap::new(),
+            full_req: HashSet::new(),
+            failed: HashMap::new(),
+            loader: Loader::new(cc.egui_ctx.clone()),
+            mode: Mode::Grid,
+            zoom: Zoom::Fit,
+            pan: Vec2::ZERO,
+            shown_scale: 1.0,
+            shown_item: None,
+            min_rating: 0,
+            label_filter: None,
+            scroll_grid: false,
+            scroll_strip: false,
+            grid_cols: 1,
+            grid_offset: 0.0,
+            grid_view_h: 0.0,
+            status: String::new(),
+        };
+        if let Some(p) = start {
+            app.open_path(&p);
+        }
+        app
+    }
+
+    // ----- folder & model -------------------------------------------------------------------
+
+    /// Opens a folder, or the folder of a file with that file selected.
+    fn open_path(&mut self, p: &Path) {
+        if p.is_dir() {
+            self.open_folder(p.to_path_buf(), None);
+        } else if let Some(parent) = p.parent() {
+            self.open_folder(parent.to_path_buf(), Some(p.to_path_buf()));
+        }
+    }
+
+    fn open_folder(&mut self, dir: PathBuf, select: Option<PathBuf>) {
+        let scan = match catalog::scan(&dir) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = format!("Impossibile aprire {}: {e}", dir.display());
+                return;
+            }
+        };
+        self.epoch += 1;
+        self.loader.reset(self.epoch);
+        self.thumbs.clear();
+        self.thumb_req.clear();
+        self.fulls.clear();
+        self.full_req.clear();
+        self.failed.clear();
+        self.metas.clear();
+        self.selection.clear();
+        self.anchor = None;
+        self.items = scan.items;
+        self.subdirs = scan.subdirs;
+        self.loader.scan_meta(self.epoch, self.items.clone());
+        self.prefs.recent.retain(|r| r != &dir);
+        self.prefs.recent.insert(0, dir.clone());
+        self.prefs.recent.truncate(MAX_RECENT);
+        self.folder = Some(dir);
+        self.cursor = 0;
+        self.rebuild_view();
+        if let Some(sel) = select {
+            if let Some(pos) = self.view.iter().position(|&i| {
+                let it = &self.items[i];
+                [&it.jpeg, &it.raw, &it.other].into_iter().flatten().any(|f| f == &sel)
+            }) {
+                self.cursor = pos;
+            }
+            self.mode = Mode::Viewer;
+        } else {
+            self.mode = Mode::Grid;
+        }
+        self.select_only_cursor();
+        self.scroll_grid = true;
+        self.scroll_strip = true;
+        self.grid_offset = 0.0;
+        self.status.clear();
+    }
+
+    fn passes_filter(&self, idx: usize) -> bool {
+        let m = self.metas.get(&idx).copied().unwrap_or_default();
+        let rating_ok = if self.min_rating < 0 { m.rating < 0 } else { m.rating >= self.min_rating };
+        rating_ok && self.label_filter.is_none_or(|l| m.label == Some(l))
+    }
+
+    fn filter_active(&self) -> bool {
+        self.min_rating != 0 || self.label_filter.is_some()
+    }
+
+    /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
+    fn rebuild_view(&mut self) {
+        let current = self.current();
+        self.view = (0..self.items.len()).filter(|&i| self.passes_filter(i)).collect();
+        self.cursor = current.and_then(|c| self.view.iter().position(|&i| i == c)).unwrap_or(0).min(self.view.len().saturating_sub(1));
+    }
+
+    fn current(&self) -> Option<usize> {
+        self.view.get(self.cursor).copied()
+    }
+
+    fn select_only_cursor(&mut self) {
+        self.selection.clear();
+        if let Some(c) = self.current() {
+            self.selection.insert(c);
+        }
+        self.anchor = Some(self.cursor);
+    }
+
+    fn move_cursor(&mut self, to: isize, extend: bool) {
+        if self.view.is_empty() {
+            return;
+        }
+        let to = to.clamp(0, self.view.len() as isize - 1) as usize;
+        self.cursor = to;
+        if extend {
+            let a = self.anchor.unwrap_or(to);
+            self.selection = (a.min(to)..=a.max(to)).filter_map(|p| self.view.get(p).copied()).collect();
+        } else {
+            self.select_only_cursor();
+        }
+        self.scroll_grid = true;
+        self.scroll_strip = true;
+    }
+
+    // ----- background results -----------------------------------------------------------------
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let mut meta_changed = false;
+        // Bound the work per frame so a burst of results never stalls the UI.
+        for _ in 0..64 {
+            let Ok(done) = self.loader.rx.try_recv() else { break };
+            match done {
+                Done::Thumb { epoch, idx, data } if epoch == self.epoch => self.add_thumb(ctx, idx, data),
+                Done::Full { epoch, idx, data } if epoch == self.epoch => self.add_full(ctx, idx, *data),
+                Done::Meta { epoch, idx, meta } if epoch == self.epoch => {
+                    self.metas.insert(idx, meta);
+                    meta_changed = true;
+                }
+                Done::Failed { epoch, idx, kind, err } if epoch == self.epoch => {
+                    match kind {
+                        Kind::Thumb => self.thumb_req.remove(&idx),
+                        Kind::Full => self.full_req.remove(&idx),
+                    };
+                    log::warn!("{}: {err}", self.items.get(idx).map(|i| i.name.as_str()).unwrap_or("?"));
+                    self.failed.insert(idx, err);
+                }
+                _ => {}
+            }
+        }
+        if meta_changed && self.filter_active() {
+            self.rebuild_view();
+        }
+    }
+
+    fn add_thumb(&mut self, ctx: &egui::Context, idx: usize, data: ThumbData) {
+        let size = data.image.size;
+        let tex = ctx.load_texture(format!("thumb-{idx}"), data.image, TextureOptions::LINEAR);
+        self.thumb_req.remove(&idx);
+        self.thumbs.insert(idx, Thumb { tex, orientation: data.orientation, size });
+    }
+
+    fn add_full(&mut self, ctx: &egui::Context, idx: usize, data: FullData) {
+        self.full_req.remove(&idx);
+        let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
+        let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
+        self.fulls.insert(idx, Full { screen, full, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
+    }
+
+    fn want_thumb(&mut self, idx: usize) {
+        if !self.thumbs.contains_key(&idx) && !self.failed.contains_key(&idx) && self.thumb_req.insert(idx) {
+            self.loader.want(self.epoch, idx, self.items[idx].display().to_path_buf(), Kind::Thumb);
+        }
+    }
+
+    /// Current image first, then its neighbours: queued so that the current one is decoded first.
+    fn request_fulls(&mut self) {
+        let Some(_) = self.current() else { return };
+        let c = self.cursor as isize;
+        let order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
+        let keep: HashSet<usize> = order.iter().copied().collect();
+        for d in self.loader.retain_full(|i| keep.contains(&i)) {
+            self.full_req.remove(&d);
+        }
+        // Push lowest priority first: the worker pops the last one pushed.
+        for &idx in order.iter().rev() {
+            if !self.fulls.contains_key(&idx) && !self.failed.contains_key(&idx) && self.full_req.insert(idx) {
+                self.loader.want(self.epoch, idx, self.items[idx].display().to_path_buf(), Kind::Full);
+            }
+        }
+        // Keep a small window of decoded images around the cursor.
+        let window: HashSet<usize> = (c - 3..=c + 4).filter_map(|p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
+        self.fulls.retain(|k, _| window.contains(k));
+    }
+
+    fn evict_thumbs(&mut self, visible: &HashSet<usize>) {
+        if self.thumbs.len() <= MAX_THUMBS {
+            return;
+        }
+        let excess = self.thumbs.len() - MAX_THUMBS;
+        let victims: Vec<usize> = self.thumbs.keys().filter(|k| !visible.contains(k)).take(excess).copied().collect();
+        for v in victims {
+            self.thumbs.remove(&v);
+            self.thumb_req.remove(&v);
+        }
+    }
+
+    // ----- input ------------------------------------------------------------------------------
+
+    fn handle_drop(&mut self, ctx: &egui::Context) {
+        let dropped: Option<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| { let p = f.path(); (!p.as_os_str().is_empty()).then(|| p.to_path_buf()) }));
+        if let Some(p) = dropped {
+            self.open_path(&p);
+        }
+    }
+
+    fn pick_folder(&mut self) {
+        let mut dlg = rfd::FileDialog::new();
+        if let Some(f) = &self.folder {
+            dlg = dlg.set_directory(f);
+        }
+        if let Some(dir) = dlg.pick_folder() {
+            self.open_folder(dir, None);
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        if cmd && pressed(Key::O) {
+            self.pick_folder();
+            return;
+        }
+        if cmd && pressed(Key::A) {
+            self.selection = self.view.iter().copied().collect();
+            return;
+        }
+        let c = self.cursor as isize;
+        let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };
+        let page = if self.mode == Mode::Grid { cols * ((self.grid_view_h / (self.prefs.thumb_size + 42.0)).floor() as isize).max(1) } else { 10 };
+        if pressed(Key::ArrowRight) {
+            self.move_cursor(c + 1, shift);
+        }
+        if pressed(Key::ArrowLeft) {
+            self.move_cursor(c - 1, shift);
+        }
+        if pressed(Key::ArrowDown) {
+            self.move_cursor(c + cols, shift);
+        }
+        if pressed(Key::ArrowUp) {
+            self.move_cursor(c - cols, shift);
+        }
+        if pressed(Key::PageDown) {
+            self.move_cursor(c + page, shift);
+        }
+        if pressed(Key::PageUp) {
+            self.move_cursor(c - page, shift);
+        }
+        if pressed(Key::Home) {
+            self.move_cursor(0, shift);
+        }
+        if pressed(Key::End) {
+            self.move_cursor(self.view.len() as isize - 1, shift);
+        }
+        if pressed(Key::Enter) || pressed(Key::Space) {
+            self.mode = if self.mode == Mode::Grid { Mode::Viewer } else { Mode::Grid };
+            self.scroll_grid = true;
+            self.scroll_strip = true;
+        }
+        if pressed(Key::Escape) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            } else if self.mode == Mode::Viewer {
+                self.mode = Mode::Grid;
+                self.scroll_grid = true;
+            }
+        }
+        if pressed(Key::F) {
+            let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
+        if pressed(Key::Z) && self.mode == Mode::Viewer {
+            self.zoom = match self.zoom {
+                Zoom::Fit => Zoom::Scale(1.0 / ctx.pixels_per_point()),
+                Zoom::Scale(_) => Zoom::Fit,
+            };
+            self.pan = Vec2::ZERO;
+        }
+        if pressed(Key::I) {
+            self.prefs.show_info = !self.prefs.show_info;
+        }
+        if pressed(Key::Tab) {
+            let show = !(self.prefs.show_info || self.prefs.show_folders);
+            self.prefs.show_info = show;
+            self.prefs.show_folders = show;
+        }
+    }
+
+    // ----- top bar ----------------------------------------------------------------------------
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Lucida").strong().size(15.0));
+            ui.add_space(12.0);
+            if ui.button("Apri cartella…").on_hover_text("Cmd/Ctrl+O").clicked() {
+                self.pick_folder();
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            if ui.selectable_label(self.mode == Mode::Grid, "Griglia").clicked() {
+                self.mode = Mode::Grid;
+                self.scroll_grid = true;
+            }
+            if ui.selectable_label(self.mode == Mode::Viewer, "Visore").clicked() {
+                self.mode = Mode::Viewer;
+                self.scroll_strip = true;
+            }
+            ui.separator();
+            ui.label("Stelle:");
+            let mut changed = false;
+            for (v, txt) in [(0i8, "Tutte"), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, "Scartate")] {
+                if ui.selectable_label(self.min_rating == v, txt).clicked() {
+                    self.min_rating = v;
+                    changed = true;
+                }
+            }
+            ui.separator();
+            ui.label("Etichetta:");
+            for l in Label::ALL {
+                let on = self.label_filter == Some(l);
+                let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                ui.painter().circle_filled(rect.center(), if on { 7.0 } else { 5.5 }, l.color());
+                if on {
+                    ui.painter().circle_stroke(rect.center(), 8.5, Stroke::new(1.5, Color32::WHITE));
+                }
+                if resp.on_hover_text(l.italian()).clicked() {
+                    self.label_filter = if on { None } else { Some(l) };
+                    changed = true;
+                }
+            }
+            if changed {
+                self.rebuild_view();
+                self.select_only_cursor();
+                self.scroll_grid = true;
+            }
+            if self.mode == Mode::Grid {
+                ui.separator();
+                ui.add(egui::Slider::new(&mut self.prefs.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Dimensione miniature");
+            }
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let shown = self.view.len();
+            let total = self.items.len();
+            let mut s = if shown == total { format!("{total} foto") } else { format!("{shown} di {total} foto") };
+            if self.selection.len() > 1 {
+                s += &format!(" · {} selezionate", self.selection.len());
+            }
+            if self.mode == Mode::Viewer {
+                s += &format!(" · zoom {:.0}%", self.shown_scale * ui.ctx().pixels_per_point() * 100.0);
+            }
+            let loading = self.thumb_req.len() + self.full_req.len();
+            if loading > 0 {
+                s += &format!(" · caricamento {loading}");
+            }
+            ui.label(egui::RichText::new(s).color(theme::TEXT_DIM));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(egui::RichText::new(&self.status).color(theme::TEXT_DIM));
+            });
+        });
+    }
+
+    // ----- folders panel ----------------------------------------------------------------------
+
+    fn folders_panel(&mut self, ui: &mut Ui) {
+        let mut open: Option<PathBuf> = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(6.0);
+            if let Some(folder) = self.folder.clone() {
+                ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM));
+                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
+                ui.label(egui::RichText::new(name).strong()).on_hover_text(folder.display().to_string());
+                if let Some(parent) = folder.parent()
+                    && ui.selectable_label(false, "..   Cartella superiore").clicked()
+                {
+                    open = Some(parent.to_path_buf());
+                }
+                for d in &self.subdirs {
+                    let n = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if ui.selectable_label(false, format!("{n}/")).clicked() {
+                        open = Some(d.clone());
+                    }
+                }
+                ui.add_space(14.0);
+            }
+            ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM));
+            for r in &self.prefs.recent {
+                let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
+                let current = self.folder.as_ref() == Some(r);
+                if ui.selectable_label(current, n).on_hover_text(r.display().to_string()).clicked() {
+                    open = Some(r.clone());
+                }
+            }
+        });
+        if let Some(p) = open {
+            self.open_folder(p, None);
+        }
+    }
+
+    // ----- info panel -------------------------------------------------------------------------
+
+    fn info_panel(&mut self, ui: &mut Ui) {
+        let Some(idx) = self.current() else {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Nessuna foto selezionata").color(theme::TEXT_DIM));
+            return;
+        };
+        let item = self.items[idx].clone();
+        let meta = self.metas.get(&idx).copied().unwrap_or_default();
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(&item.name).strong().size(14.0));
+            ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM));
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+            if meta.rating < 0 {
+                ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, "Scartata", FontId::proportional(13.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
+            } else {
+                paint::stars(ui.painter(), rect.left_center(), 7.0, meta.rating, theme::STAR, theme::TEXT_DIM, true);
+            }
+            if let Some(l) = meta.label {
+                let c = pos2(rect.right() - 60.0, rect.center().y);
+                ui.painter().circle_filled(c, 6.0, l.color());
+                ui.painter().text(c + vec2(10.0, 0.0), Align2::LEFT_CENTER, l.italian(), FontId::proportional(12.0), theme::TEXT);
+            }
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM));
+            egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                if let Some(full) = self.fulls.get(&idx) {
+                    let d = paint::oriented_size(full.size, full.orientation);
+                    ui.label(egui::RichText::new("Pixel").color(theme::TEXT_DIM));
+                    ui.label(format!("{:.0} × {:.0}", d.x, d.y));
+                    ui.end_row();
+                    ui.label(egui::RichText::new("Sorgente").color(theme::TEXT_DIM));
+                    ui.label(&full.source);
+                    ui.end_row();
+                    for (k, v) in &full.exif {
+                        ui.label(egui::RichText::new(k).color(theme::TEXT_DIM));
+                        ui.label(v);
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM));
+            ui.add(egui::Label::new(item.dir.display().to_string()).wrap());
+            if let Some(err) = self.failed.get(&idx) {
+                ui.add_space(8.0);
+                ui.colored_label(Color32::from_rgb(0xE5, 0x48, 0x4D), err);
+            }
+        });
+    }
+
+    // ----- grid -------------------------------------------------------------------------------
+
+    fn grid(&mut self, ui: &mut Ui) {
+        if self.view.is_empty() {
+            self.empty_message(ui);
+            return;
+        }
+        let gap = 8.0;
+        let cell = self.prefs.thumb_size;
+        let label_h = 34.0;
+        let width = ui.available_width();
+        let cols = (((width - gap) / (cell + gap)).floor() as usize).max(1);
+        self.grid_cols = cols;
+        let rows = self.view.len().div_ceil(cols);
+        let row_h = cell + label_h + gap;
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if self.scroll_grid {
+            self.scroll_grid = false;
+            let top = (self.cursor / cols) as f32 * row_h;
+            let vh = self.grid_view_h.max(row_h);
+            let mut off = self.grid_offset;
+            if top < off {
+                off = top;
+            } else if top + row_h > off + vh {
+                off = top + row_h - vh;
+            }
+            area = area.vertical_scroll_offset(off);
+        }
+        let left_pad = ((width - cols as f32 * (cell + gap) + gap) / 2.0).max(gap / 2.0);
+        let mut visible = HashSet::new();
+        let mut clicked: Option<(usize, bool)> = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let out = area.show_rows(ui, row_h, rows, |ui, range| {
+            // Prefetch a couple of rows beyond the visible ones.
+            let pre_end = (range.end + 2).min(rows);
+            for r in range.start..pre_end {
+                for c in 0..cols {
+                    if let Some(&idx) = self.view.get(r * cols + c) {
+                        self.want_thumb(idx);
+                    }
+                }
+            }
+            for r in range {
+                let (row_rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+                for c in 0..cols {
+                    let pos = r * cols + c;
+                    let Some(&idx) = self.view.get(pos) else { break };
+                    visible.insert(idx);
+                    let rect = Rect::from_min_size(row_rect.min + vec2(left_pad + c as f32 * (cell + gap), gap / 2.0), vec2(cell, cell + label_h));
+                    let resp = ui.interact(rect, ui.id().with(("cell", idx)), Sense::click());
+                    self.paint_cell(ui, rect, idx, pos == self.cursor, resp.hovered());
+                    if resp.double_clicked() {
+                        clicked = Some((pos, true));
+                    } else if resp.clicked() {
+                        clicked = Some((pos, false));
+                    }
+                }
+            }
+        });
+        self.grid_offset = out.state.offset.y;
+        self.grid_view_h = out.inner_rect.height();
+        if let Some((pos, double)) = clicked {
+            let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            if cmd {
+                self.cursor = pos;
+                let idx = self.view[pos];
+                if !self.selection.remove(&idx) {
+                    self.selection.insert(idx);
+                }
+                self.anchor = Some(pos);
+            } else {
+                self.move_cursor(pos as isize, shift);
+            }
+            if double {
+                self.mode = Mode::Viewer;
+                self.scroll_strip = true;
+            }
+        }
+        self.evict_thumbs(&visible);
+    }
+
+    fn paint_cell(&self, ui: &Ui, rect: Rect, idx: usize, is_cursor: bool, hovered: bool) {
+        let p = ui.painter();
+        let selected = self.selection.contains(&idx);
+        let bg = if selected {
+            theme::CELL_SELECTED
+        } else if hovered {
+            theme::FIELD.gamma_multiply(1.4)
+        } else {
+            theme::CELL
+        };
+        p.rect_filled(rect, CornerRadius::same(6), bg);
+        if is_cursor {
+            p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        }
+        let side = rect.width();
+        let img_area = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(side - 12.0, side - 12.0));
+        let item = &self.items[idx];
+        if let Some(t) = self.thumbs.get(&idx) {
+            let r = paint::fit_rect(img_area, paint::oriented_size(t.size, t.orientation));
+            paint::image(p, t.tex.id(), r, t.orientation, Color32::WHITE);
+        } else if self.failed.contains_key(&idx) {
+            p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM);
+        } else {
+            p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD);
+        }
+        if item.raw.is_some() && item.jpeg.is_some() {
+            let badge = Rect::from_min_size(img_area.min + vec2(4.0, 4.0), vec2(56.0, 15.0));
+            p.rect_filled(badge, CornerRadius::same(3), Color32::from_black_alpha(160));
+            p.text(badge.center(), Align2::CENTER_CENTER, "RAW+JPG", FontId::proportional(9.5), Color32::WHITE);
+        }
+        let meta = self.metas.get(&idx).copied().unwrap_or_default();
+        let text_y = img_area.bottom() + 4.0;
+        paint::text_clipped(p, pos2(rect.center().x, text_y), &item.name, 11.0, theme::TEXT, side - 12.0, true);
+        let row_y = text_y + 21.0;
+        if meta.rating < 0 {
+            p.text(pos2(rect.left() + 8.0, row_y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(10.5), Color32::from_rgb(0xE5, 0x48, 0x4D));
+        } else if meta.rating > 0 {
+            paint::stars(p, pos2(rect.left() + 8.0, row_y), 4.5, meta.rating, theme::STAR, theme::TEXT_DIM, false);
+        }
+        if let Some(l) = meta.label {
+            p.circle_filled(pos2(rect.right() - 12.0, row_y), 5.0, l.color());
+        }
+    }
+
+    fn empty_message(&mut self, ui: &mut Ui) {
+        let msg = if self.folder.is_none() {
+            "Apri una cartella (Cmd/Ctrl+O) o trascinala qui"
+        } else if self.items.is_empty() {
+            "Nessuna immagine in questa cartella"
+        } else {
+            "Nessuna foto corrisponde al filtro"
+        };
+        let rect = ui.max_rect();
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), theme::TEXT_DIM);
+        if self.folder.is_none() {
+            let b = Rect::from_center_size(rect.center() + vec2(0.0, 40.0), vec2(170.0, 30.0));
+            if ui.put(b, egui::Button::new("Apri cartella…")).clicked() {
+                self.pick_folder();
+            }
+        }
+    }
+
+    // ----- viewer -----------------------------------------------------------------------------
+
+    fn viewer(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let Some(idx) = self.current() else {
+            self.empty_message(ui);
+            return;
+        };
+        if self.shown_item != Some(idx) {
+            self.shown_item = Some(idx);
+            if matches!(self.zoom, Zoom::Fit) {
+                self.pan = Vec2::ZERO;
+            }
+        }
+        let ppp = ui.ctx().pixels_per_point();
+        let painter = ui.painter_at(rect);
+        if let Some(full) = self.fulls.get(&idx) {
+            let disp = paint::oriented_size(full.size, full.orientation);
+            let fit = (rect.width() / disp.x).min(rect.height() / disp.y).min(1.0 / ppp);
+            let mut scale = match self.zoom {
+                Zoom::Fit => fit,
+                Zoom::Scale(s) => s,
+            };
+            let pointer = resp.hover_pos().unwrap_or(rect.center());
+            let mut new_scale = scale;
+            if resp.hovered() {
+                let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+                new_scale *= pinch * (scroll / 400.0).exp();
+            }
+            if resp.double_clicked() {
+                new_scale = if matches!(self.zoom, Zoom::Fit) { 1.0 / ppp } else { fit };
+            }
+            new_scale = new_scale.clamp(fit.min(0.02), 16.0 / ppp);
+            if (new_scale - scale).abs() > f32::EPSILON {
+                let center = rect.center() + self.pan;
+                let new_center = pointer - (pointer - center) * (new_scale / scale);
+                self.pan = new_center - rect.center();
+                scale = new_scale;
+                self.zoom = if (scale - fit).abs() < 1e-5 { Zoom::Fit } else { Zoom::Scale(scale) };
+            }
+            if resp.dragged() {
+                self.pan += resp.drag_delta();
+            }
+            let size = disp * scale;
+            let max = ((size - rect.size()) / 2.0).max(Vec2::ZERO);
+            self.pan = self.pan.clamp(-max, max);
+            if matches!(self.zoom, Zoom::Fit) {
+                self.pan = Vec2::ZERO;
+            }
+            self.shown_scale = scale;
+            let img_rect = Rect::from_center_size(rect.center() + self.pan, size);
+            // The screen-level texture until the image is shown larger than it.
+            let screen_long = full.screen.size()[0].max(full.screen.size()[1]) as f32;
+            let tex = match &full.full {
+                Some(f) if size.x.max(size.y) * ppp > screen_long * 1.02 => f,
+                _ => &full.screen,
+            };
+            paint::image(&painter, tex.id(), img_rect, full.orientation, Color32::WHITE);
+        } else if let Some(t) = self.thumbs.get(&idx) {
+            let r = paint::fit_rect(rect.shrink(16.0), paint::oriented_size(t.size, t.orientation));
+            paint::image(&painter, t.tex.id(), r, t.orientation, Color32::WHITE);
+        } else if let Some(err) = self.failed.get(&idx) {
+            painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), theme::TEXT_DIM);
+        }
+        if !self.fulls.contains_key(&idx) && !self.failed.contains_key(&idx) {
+            egui::Spinner::new().size(22.0).paint_at(ui, Rect::from_center_size(rect.right_top() + vec2(-24.0, 24.0), Vec2::splat(22.0)));
+        }
+        self.osd(&painter, rect, idx);
+    }
+
+    /// On-screen overlay: name, position, rating, label.
+    fn osd(&self, painter: &egui::Painter, rect: Rect, idx: usize) {
+        let item = &self.items[idx];
+        let meta = self.metas.get(&idx).copied().unwrap_or_default();
+        let text = format!("{}   {} / {}", item.name, self.cursor + 1, self.view.len());
+        let galley = painter.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
+        let w = galley.size().x + 100.0;
+        let bg = Rect::from_min_size(rect.left_top() + vec2(12.0, 12.0), vec2(w, 26.0));
+        painter.rect_filled(bg, CornerRadius::same(6), Color32::from_black_alpha(150));
+        painter.galley(pos2(bg.left() + 10.0, bg.center().y - galley.size().y / 2.0), galley.clone(), Color32::WHITE);
+        let sx = bg.left() + 18.0 + galley.size().x;
+        if meta.rating < 0 {
+            painter.text(pos2(sx, bg.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(11.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
+        } else {
+            paint::stars(painter, pos2(sx, bg.center().y), 5.0, meta.rating, theme::STAR, Color32::from_white_alpha(70), true);
+        }
+        if let Some(l) = meta.label {
+            painter.circle_filled(pos2(bg.right() - 10.0, bg.center().y), 5.0, l.color());
+        }
+    }
+
+    fn filmstrip(&mut self, ui: &mut Ui) {
+        let h = ui.available_height();
+        let cell = (h - 10.0).max(40.0);
+        let mut clicked = None;
+        let scroll_now = std::mem::take(&mut self.scroll_strip);
+        ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for pos in 0..self.view.len() {
+                    let idx = self.view[pos];
+                    let (rect, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                    if scroll_now && pos == self.cursor {
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                    }
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    self.want_thumb(idx);
+                    let p = ui.painter();
+                    let selected = self.selection.contains(&idx);
+                    p.rect_filled(rect, CornerRadius::same(4), if selected { theme::CELL_SELECTED } else { theme::CELL });
+                    if let Some(t) = self.thumbs.get(&idx) {
+                        let r = paint::fit_rect(rect.shrink(3.0), paint::oriented_size(t.size, t.orientation));
+                        paint::image(p, t.tex.id(), r, t.orientation, Color32::WHITE);
+                    }
+                    if let Some(l) = self.metas.get(&idx).and_then(|m| m.label) {
+                        p.circle_filled(rect.right_bottom() + vec2(-7.0, -7.0), 4.0, l.color());
+                    }
+                    if pos == self.cursor {
+                        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                    }
+                    if resp.clicked() {
+                        clicked = Some(pos);
+                    }
+                }
+            });
+        });
+        if let Some(pos) = clicked {
+            let shift = ui.input(|i| i.modifiers.shift);
+            self.move_cursor(pos as isize, shift);
+            self.scroll_strip = false;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        self.handle_drop(&ctx);
+        self.handle_keys(&ctx);
+        self.request_fulls();
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let chrome = !(fullscreen && self.mode == Mode::Viewer);
+        let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
+        if chrome {
+            egui::Panel::top("top").frame(bar(theme::CHROME)).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::bottom("status").frame(bar(theme::CHROME)).show(ui, |ui| self.status_bar(ui));
+            if self.prefs.show_folders {
+                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL)).show(ui, |ui| self.folders_panel(ui));
+            }
+            if self.prefs.show_info {
+                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.info_panel(ui));
+            }
+            if self.mode == Mode::Viewer && !self.view.is_empty() {
+                egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL)).show(ui, |ui| self.filmstrip(ui));
+            }
+        }
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS).inner_margin(Margin::same(if self.mode == Mode::Grid { 4 } else { 0 }))).show(ui, |ui| {
+            match self.mode {
+                Mode::Grid => self.grid(ui),
+                Mode::Viewer => self.viewer(ui),
+            }
+        });
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, "prefs", &self.prefs);
+    }
+}
+
