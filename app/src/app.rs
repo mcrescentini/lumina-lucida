@@ -10,6 +10,7 @@ use egui::{
 };
 use serde::{Deserialize, Serialize};
 
+mod dupes;
 mod files;
 mod metaui;
 mod search;
@@ -188,6 +189,7 @@ pub struct App {
     hay_rx: crossbeam_channel::Receiver<search::Hay>,
     quick: String,
     search: search::SearchUi,
+    dupes: dupes::DupesUi,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -249,6 +251,7 @@ impl App {
             hay_rx,
             quick: String::new(),
             search: search::SearchUi::default(),
+            dupes: dupes::DupesUi::default(),
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -1372,6 +1375,7 @@ impl eframe::App for App {
         self.slideshow_tick(&ctx);
         self.poll_index();
         self.search_window(&ctx);
+        self.dupes_window(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));

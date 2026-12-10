@@ -13,6 +13,7 @@ mod jpegmeta;
 mod loader;
 mod meta;
 mod paint;
+mod similar;
 mod theme;
 mod vars;
 mod writer;
