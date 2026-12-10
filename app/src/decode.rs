@@ -129,11 +129,72 @@ pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
     Ok(Rgb { w, h, px })
 }
 
+/// Formats beyond JPEG/RAW through PhotoSplice's codecs (HEIC, EXR, FITS, DDS, DPX…), with the
+/// `image` crate as fallback. Alpha is composited over mid grey; embedded ICC profiles are honoured.
 fn decode_other(b: &[u8]) -> Result<Rgb, String> {
-    let img = image::load_from_memory(b).map_err(|e| e.to_string())?.to_rgb8();
-    let (w, h) = (img.width() as usize, img.height() as usize);
-    Ok(Rgb { w, h, px: img.into_raw() })
+    match lucida_codecs::decode(b) {
+        Ok(img) => {
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            let rgba = img.to_rgba8();
+            let mut px = Vec::with_capacity(w * h * 3);
+            for p in rgba.chunks_exact(4) {
+                let a = u32::from(p[3]);
+                for c in &p[..3] {
+                    px.push(((u32::from(*c) * a + 128 * (255 - a)) / 255) as u8);
+                }
+            }
+            let mut rgb = Rgb { w, h, px };
+            if let Some(icc) = &img.icc {
+                to_srgb_icc(&mut rgb, icc);
+            }
+            Ok(rgb)
+        }
+        Err(_) => {
+            let img = image::load_from_memory(b).map_err(|e| e.to_string())?.to_rgb8();
+            let (w, h) = (img.width() as usize, img.height() as usize);
+            Ok(Rgb { w, h, px: img.into_raw() })
+        }
+    }
 }
+
+/// Converts pixels from `src` to sRGB (the display assumption until the monitor profile is read).
+fn convert_to_srgb(rgb: &mut Rgb, src: &lucida_cms::Profile) {
+    if src.color_space != lucida_cms::ColorSpace::Rgb || src.same_colors(lucida_cms::builtin::srgb()) {
+        return;
+    }
+    let Ok(t) = lucida_cms::Transform::new(src, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true) else { return };
+    let mut out = vec![0u8; rgb.px.len()];
+    t.convert_u8(&rgb.px, 3, &mut out, 3, false);
+    rgb.px = out;
+}
+
+fn to_srgb_icc(rgb: &mut Rgb, icc: &[u8]) {
+    if let Ok(p) = lucida_cms::Profile::parse(icc) {
+        convert_to_srgb(rgb, &p);
+    }
+}
+
+/// The ICC profile of a JPEG (APP2 `ICC_PROFILE` chunks, reassembled in order).
+pub fn jpeg_icc(b: &[u8]) -> Option<Vec<u8>> {
+    let (segs, _) = crate::jpegmeta::segments(b).ok()?;
+    let mut chunks: Vec<(u8, &[u8])> = segs
+        .iter()
+        .filter(|s| s.marker == 0xE2)
+        .filter_map(|s| {
+            let p = &b[s.payload.clone()];
+            if !p.starts_with(b"ICC_PROFILE\0") {
+                return None;
+            }
+            Some((*p.get(12)?, p.get(14..)?))
+        })
+        .collect();
+    if chunks.is_empty() {
+        return None;
+    }
+    chunks.sort_by_key(|c| c.0);
+    Some(chunks.into_iter().flat_map(|c| c.1.iter().copied()).collect())
+}
+
 
 /// Scales so the longest side is at most `max`, with a proper (convolution) filter.
 pub fn fit(src: Rgb, max: u32) -> Rgb {
@@ -171,7 +232,9 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
     if catalog::is_raw(path) {
         let previews = lucida_raw::embedded_previews(bytes);
         if previews.is_empty() {
-            return Err("Nessuna anteprima incorporata in questo RAW".into());
+            // No camera preview (some DNGs): develop the sensor data instead.
+            let (rgb, desc) = develop(bytes, want)?;
+            return Ok((rgb, 1, desc));
         }
         // Smallest preview that still covers the requested size, else the largest one.
         let pick = previews
@@ -181,11 +244,20 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
             .or_else(|| previews.iter().max_by_key(|p| u64::from(p.width) * u64::from(p.height)))
             .expect("non-empty");
         let orientation = lucida_raw::orientation(bytes).map(|o| o as u8).unwrap_or(1);
-        let rgb = decode_jpeg(pick.jpeg)?;
+        let mut rgb = decode_jpeg(pick.jpeg)?;
+        // Previews carry no profile of their own; the RAW's EXIF says sRGB or Adobe RGB.
+        if let Some(icc) = jpeg_icc(pick.jpeg) {
+            to_srgb_icc(&mut rgb, &icc);
+        } else if lucida_raw::embedded_preview_color_space(bytes) == Some(lucida_raw::PreviewColorSpace::AdobeRgb) {
+            convert_to_srgb(&mut rgb, lucida_cms::Builtin::AdobeRgbCompat.profile());
+        }
         let desc = format!("Anteprima incorporata {}×{}", rgb.w, rgb.h);
         Ok((rgb, orientation, desc))
     } else if catalog::is_jpeg(path) {
-        let rgb = decode_jpeg(bytes)?;
+        let mut rgb = decode_jpeg(bytes)?;
+        if let Some(icc) = jpeg_icc(bytes) {
+            to_srgb_icc(&mut rgb, &icc);
+        }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
     } else {
@@ -212,11 +284,40 @@ pub fn thumb(path: &Path) -> Result<ThumbData, String> {
     Ok(ThumbData { image: to_color(&small), orientation })
 }
 
+/// Develops the RAW sensor data (fallback for files whose preview is missing or too small for 100 %).
+/// `want` limits the size: a thumbnail uses the fast bilinear demosaic.
+pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), String> {
+    let opts = lucida_raw::DevelopOptions {
+        demosaic: if want <= THUMB_PX { lucida_raw::Demosaic::Bilinear } else { lucida_raw::Demosaic::Mhc },
+        orient: true,
+        ..Default::default()
+    };
+    let d = lucida_raw::develop(bytes, &opts).map_err(|e| format!("sviluppo RAW: {e:?}"))?;
+    let (w, h) = (d.width as usize, d.height as usize);
+    let prophoto = lucida_cms::Builtin::ProPhotoCompat.profile();
+    let t = lucida_cms::Transform::new(prophoto, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true).map_err(|e| format!("{e:?}"))?;
+    let mut out16 = vec![0u16; d.rgb.len()];
+    t.convert_u16(&d.rgb, 3, &mut out16, 3, false);
+    let px = out16.iter().map(|v| (v >> 8) as u8).collect();
+    Ok((Rgb { w, h, px }, format!("RAW sviluppato {w}×{h}")))
+}
+
+/// Full decode of a RAW from its sensor data (used on request when the preview is small).
+pub fn full_developed(path: &Path) -> Result<FullData, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (rgb, source) = develop(&bytes, u32::MAX)?;
+    finish_full(rgb, 1, source, exif_summary(&bytes, path))
+}
+
 pub fn full(path: &Path) -> Result<FullData, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (rgb, orientation, source) = load_source(path, &bytes, u32::MAX)?;
-    let size = [rgb.w, rgb.h];
     let exif = exif_summary(&bytes, path);
+    finish_full(rgb, orientation, source, exif)
+}
+
+fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, String)>) -> Result<FullData, String> {
+    let size = [rgb.w, rgb.h];
     let long = rgb.w.max(rgb.h) as u32;
     let small = fit(Rgb { w: rgb.w, h: rgb.h, px: rgb.px.clone() }, OVERLAY_PX);
     let histogram = histogram(&small);

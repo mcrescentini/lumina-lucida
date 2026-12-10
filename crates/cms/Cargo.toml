@@ -1,0 +1,11 @@
+[package]
+name = "lucida-cms"
+description = "Pure-Rust ICC v2/v4 colour management. Copied from PhotoSplice (MIT OR Apache-2.0)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"

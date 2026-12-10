@@ -1,0 +1,32 @@
+[package]
+name = "lucida-codecs"
+description = "Raster image codecs (HEIC, EXR, FITS, DDS, TIFF, WebP, PNM, DPX…). Copied from PhotoSplice (MIT OR Apache-2.0)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+corpus = []
+avif = []
+
+[dependencies]
+thiserror = "2"
+image = { version = "0.25", default-features = false, features = ["gif", "bmp", "tga", "ico", "qoi", "hdr"] }
+png = "0.18"
+tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }
+exr = { version = "1.73", default-features = false }
+half = "2"
+serde_json = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+image-webp = "0.2"
+webp-rust = "0.3"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+jpeg-encoder = "0.6"
+heic-rs = { version = "0.1.1", default-features = false, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+heic-rs = { version = "0.1.1", default-features = false, features = ["std", "parallel"] }
+rayon = "1"
+exr = { version = "1.73", default-features = false, features = ["rayon"] }

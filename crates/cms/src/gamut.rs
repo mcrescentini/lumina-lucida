@@ -1,0 +1,105 @@
+//! Gamut checks against a proof (output) profile: Photoshop's View › Gamut Warning.
+
+use crate::clut::Clut;
+use crate::pipeline::{Pipeline, Stage};
+use crate::profile::Profile;
+use crate::transform::link_stages;
+use crate::{CmsError, Intent};
+
+/// Default ΔE76 threshold above which a colour counts as out of gamut.
+pub const DEFAULT_THRESHOLD: f32 = 4.0;
+
+/// Precomputed out-of-gamut test for colours of `src` against `proof`.
+///
+/// A colour is out of gamut when sending it to the proof device (relative colorimetric,
+/// clipping) and back to Lab moves it by more than the threshold (ΔE76). The ΔE is tabulated
+/// over the source device space (33³ grid for 3 channels, 17⁴ for 4, exact otherwise).
+#[derive(Debug)]
+pub struct GamutCheck {
+    inputs: usize,
+    grid: Option<Clut>,
+    exact: (Pipeline, Pipeline),
+    pub threshold: f32,
+}
+
+impl GamutCheck {
+    pub fn new(src: &Profile, proof: &Profile, threshold: f32) -> Result<GamutCheck, CmsError> {
+        let lab = crate::Builtin::LabD50.profile();
+        let direct = Pipeline::new(src.channels(), link_stages(src, lab, Intent::RelativeColorimetric, false)?);
+        let mut via = link_stages(src, proof, Intent::RelativeColorimetric, false)?;
+        via.push(Stage::Clamp01);
+        via.extend(link_stages(proof, lab, Intent::RelativeColorimetric, false)?);
+        let via = Pipeline::new(src.channels(), via);
+        let de = |p: &[f32], o: &mut [f32]| {
+            let (mut a, mut b) = ([0.0f32; 16], [0.0f32; 16]);
+            direct.eval(p, &mut a);
+            via.eval(p, &mut b);
+            let d = |i: usize, s: f32| (a[i] - b[i]) * s;
+            o[0] = (d(0, 100.0).powi(2) + d(1, 255.0).powi(2) + d(2, 255.0).powi(2)).sqrt();
+        };
+        let n = src.channels();
+        let grid = match n {
+            1 => Some(Clut::sample(vec![256], 1, de)),
+            3 => Some(Clut::sample(vec![33; 3], 1, de)),
+            4 => Some(Clut::sample(vec![17; 4], 1, de)),
+            _ => None,
+        };
+        Ok(GamutCheck { inputs: n, grid, exact: (direct, via), threshold })
+    }
+
+    pub fn inputs(&self) -> usize {
+        self.inputs
+    }
+
+    /// ΔE76 between the colour and its proof round trip. `px` holds the source's `inputs()`
+    /// channels; missing channels read as 0 and extra ones are ignored, so a pixel of another
+    /// colour model (an RGB pixel against a CMYK source) never panics.
+    pub fn delta_e(&self, px: &[f32]) -> f32 {
+        let mut o = [0.0f32; 1];
+        let mut c = [0.0f32; 16];
+        for (d, s) in c.iter_mut().take(self.inputs).zip(px) {
+            *d = *s;
+        }
+        let c = c.get(..self.inputs).unwrap_or(&c);
+        match &self.grid {
+            Some(g) => {
+                let mut clamped = [0.0f32; 16];
+                for (d, s) in clamped.iter_mut().zip(c) {
+                    *d = s.clamp(0.0, 1.0);
+                }
+                g.eval(clamped.get(..self.inputs).unwrap_or(&clamped), &mut o);
+            }
+            None => {
+                let (mut a, mut b) = ([0.0f32; 16], [0.0f32; 16]);
+                self.exact.0.eval(c, &mut a);
+                self.exact.1.eval(c, &mut b);
+                o[0] = ((a[0] - b[0]) * 100.0).hypot((a[1] - b[1]) * 255.0).hypot((a[2] - b[2]) * 255.0);
+            }
+        }
+        o[0]
+    }
+
+    pub fn out_of_gamut(&self, px: &[f32]) -> bool {
+        self.delta_e(px) > self.threshold
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Builtin;
+
+    #[test]
+    fn a_pixel_of_another_colour_model_does_not_panic() {
+        // An RGB pixel tested against a CMYK (4-channel) source, and a short pixel against RGB,
+        // used to slice past the pixel's end.
+        let cmyk = GamutCheck::new(Builtin::CoatedCmyk.profile(), Builtin::Srgb.profile(), 4.0).unwrap();
+        assert!(cmyk.delta_e(&[0.2, 0.4, 0.6]).is_finite());
+        let rgb = GamutCheck::new(Builtin::Srgb.profile(), Builtin::CoatedCmyk.profile(), 4.0).unwrap();
+        assert!(rgb.delta_e(&[0.5]).is_finite());
+        assert!(rgb.delta_e(&[]).is_finite());
+        // Controls: a full pixel and one with extra (alpha) channels agree.
+        assert_eq!(rgb.delta_e(&[0.0, 1.0, 0.0]), rgb.delta_e(&[0.0, 1.0, 0.0, 1.0]));
+        assert!(rgb.out_of_gamut(&[0.0, 1.0, 0.0]), "sRGB green is outside coated CMYK");
+    }
+}

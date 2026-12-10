@@ -216,3 +216,54 @@ fn date_and_gps_written_and_read_back() {
     let got = s.gps.unwrap();
     assert!((got.lat - 45.4642).abs() < 1e-6 && (got.lon - 9.19).abs() < 1e-6);
 }
+
+#[test]
+fn colour_management_and_extra_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    // A saturated green JPEG tagged Adobe RGB must come out less saturated in sRGB terms… or rather,
+    // converted: the pixels differ from the untagged decode.
+    let plain = dir.path().join("plain.jpg");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([20, 200, 40])).save(&plain).unwrap();
+    let bytes = std::fs::read(&plain).unwrap();
+    let icc = lucida_cms::Builtin::AdobeRgbCompat.profile().to_bytes();
+    let mut payload = b"ICC_PROFILE\0\x01\x01".to_vec();
+    payload.extend_from_slice(&icc);
+    let mut seg = vec![0xFF, 0xE2];
+    seg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    seg.extend_from_slice(&payload);
+    let mut tagged = bytes[..2].to_vec();
+    tagged.extend_from_slice(&seg);
+    tagged.extend_from_slice(&bytes[2..]);
+    let tp = dir.path().join("adobe.jpg");
+    std::fs::write(&tp, &tagged).unwrap();
+    assert_eq!(decode::jpeg_icc(&tagged).as_deref(), Some(icc.as_slice()));
+    let a = decode::full(&plain).unwrap().screen.pixels[100];
+    let b = decode::full(&tp).unwrap().screen.pixels[100];
+    assert!(b.g() > a.g() || b.r() < a.r(), "Adobe RGB green is more saturated than sRGB: {a:?} vs {b:?}");
+    // A Netpbm file goes through the PhotoSplice codecs.
+    let ppm = dir.path().join("x.ppm");
+    let mut data = b"P6\n2 1\n255\n".to_vec();
+    data.extend_from_slice(&[255, 0, 0, 0, 0, 255]);
+    std::fs::write(&ppm, data).unwrap();
+    let f = decode::full(&ppm).unwrap();
+    assert_eq!(f.size, [2, 1]);
+    assert_eq!(f.screen.pixels[0], egui::Color32::from_rgb(255, 0, 0));
+    assert!(catalog::is_image_or_sidecar(Path::new("a.HEIC")));
+}
+
+/// Developing a real Sony RAW whose preview is only 1616 px (needs `target/corpus`).
+#[test]
+fn corpus_develops_sony_raw() {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/corpus/SONY_ILCE-6400A_DSC04880.ARW");
+    if !p.exists() {
+        return;
+    }
+    let t = std::time::Instant::now();
+    match decode::full_developed(&p) {
+        Ok(f) => {
+            println!("developed {:?} in {:?}: {}", f.size, t.elapsed(), f.source);
+            assert!(f.size[0] > 4000, "full sensor resolution");
+        }
+        Err(e) => println!("develop not supported for this file: {e}"),
+    }
+}

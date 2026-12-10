@@ -441,8 +441,12 @@ impl App {
                 Done::Failed { epoch, idx, kind, err } if epoch == self.epoch => {
                     match kind {
                         Kind::Thumb => self.thumb_req.remove(&idx),
-                        Kind::Full => self.full_req.remove(&idx),
+                        Kind::Full | Kind::Develop => self.full_req.remove(&idx),
                     };
+                    if kind == Kind::Develop {
+                        self.status = format!("Sviluppo RAW non riuscito: {err}");
+                        continue;
+                    }
                     log::warn!("{}: {err}", self.items.get(idx).map(|i| i.name.as_str()).unwrap_or("?"));
                     self.failed.insert(idx, err);
                 }
@@ -567,6 +571,9 @@ impl App {
 
     fn add_full(&mut self, ctx: &egui::Context, idx: usize, data: FullData) {
         self.full_req.remove(&idx);
+        if data.source.starts_with("RAW sviluppato") && Some(idx) == self.current() {
+            self.status = format!("{} pronto (D)", data.source);
+        }
         let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
         let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
         let clip = ctx.load_texture(format!("clip-{idx}"), data.clipping, TextureOptions::NEAREST);
@@ -752,6 +759,15 @@ impl App {
         }
         if pressed(Key::R) {
             self.random_photo(ctx);
+        }
+        if pressed(Key::D)
+            && let Some(idx) = self.current()
+            && let Some(raw) = self.items[idx].raw.clone()
+        {
+            // Develop the sensor data for a real 100 % view (previews can be 1616 px).
+            self.full_req.insert(idx);
+            self.loader.want(self.epoch, idx, raw, Kind::Develop);
+            self.status = "Sviluppo del RAW in corso…".into();
         }
         let c = self.cursor as isize;
         let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };

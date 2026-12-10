@@ -9,7 +9,10 @@ pub const RAW_EXT: &[&str] = &[
     "sr2", "srf", "srw", "x3f",
 ];
 pub const JPEG_EXT: &[&str] = &["jpg", "jpeg", "jpe"];
-pub const OTHER_EXT: &[&str] = &["png", "tif", "tiff", "webp", "gif", "bmp"];
+pub const OTHER_EXT: &[&str] = &[
+    "png", "tif", "tiff", "webp", "gif", "bmp", "heic", "heif", "hif", "exr", "hdr", "fits", "fit", "fts", "dds", "pnm", "pbm", "pgm", "ppm",
+    "pam", "pfm", "pcx", "xpm", "qoi", "dpx", "cin", "tga", "ico", "cur",
+];
 
 pub fn ext_of(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
