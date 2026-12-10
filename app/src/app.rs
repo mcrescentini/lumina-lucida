@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod files;
 mod metaui;
+mod search;
 mod view;
 
 use crate::catalog::{self, Item};
@@ -47,6 +48,8 @@ struct Prefs {
     /// 0 = no overlay, 1 = name and position, 2 = template.
     osd_level: u8,
     osd_template: String,
+    libraries: Vec<PathBuf>,
+    saved_searches: Vec<crate::index::SavedSearch>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +115,8 @@ impl Default for Prefs {
             slide_random: false,
             osd_level: 2,
             osd_template: "{name}   {pos}   {shutter}  {aperture}  {iso}  {focal}   {camera}".into(),
+            libraries: Vec::new(),
+            saved_searches: Vec::new(),
         }
     }
 }
@@ -177,6 +182,12 @@ pub struct App {
     day_filter: Option<String>,
     cmp_zoom: f32,
     cmp_pan: Vec2,
+    index: Option<std::sync::Arc<crate::index::Index>>,
+    haystack: HashMap<usize, String>,
+    hay_tx: crossbeam_channel::Sender<search::Hay>,
+    hay_rx: crossbeam_channel::Receiver<search::Hay>,
+    quick: String,
+    search: search::SearchUi,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -204,6 +215,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
         theme::apply(&cc.egui_ctx);
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             metaui: metaui::MetaUi::new(),
@@ -231,12 +243,18 @@ impl App {
             day_filter: None,
             cmp_zoom: 1.0,
             cmp_pan: Vec2::ZERO,
+            index: search::open_index(),
+            haystack: HashMap::new(),
+            hay_tx,
+            hay_rx,
+            quick: String::new(),
+            search: search::SearchUi::default(),
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
             full_req: HashSet::new(),
             failed: HashMap::new(),
-            loader: Loader::new(cc.egui_ctx.clone()),
+            loader: Loader::new(cc.egui_ctx.clone(), crate::cache::default_dir()),
             mode: Mode::Grid,
             zoom: Zoom::Fit,
             pan: Vec2::ZERO,
@@ -297,6 +315,7 @@ impl App {
         self.metas.clear();
         self.dates.clear();
         self.metaui.invalidate();
+        self.haystack.clear();
         // Item indices change: metadata undo no longer applies, file operations still do.
         self.undo.retain(|a| matches!(a, Action::Files(_)));
         self.redo.clear();
@@ -324,6 +343,7 @@ impl App {
         self.scroll_strip = true;
         self.grid_offset = 0.0;
         self.status.clear();
+        self.start_indexing();
     }
 
     fn passes_filter(&self, idx: usize) -> bool {
@@ -337,11 +357,11 @@ impl App {
             KindFilter::Pairs => it.raw.is_some() && it.jpeg.is_some(),
         };
         let day_ok = self.day_filter.as_ref().is_none_or(|d| self.dates.get(&idx).is_some_and(|x| x.get(..10).map(|s| s.replace(':', "-")).as_deref() == Some(d.as_str())));
-        rating_ok && kind_ok && day_ok && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
+        rating_ok && kind_ok && day_ok && self.quick_match(idx) && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
     }
 
     fn filter_active(&self) -> bool {
-        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some()
+        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some() || !self.quick.trim().is_empty()
     }
 
     /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
@@ -636,6 +656,10 @@ impl App {
             self.metaui.tab = metaui::RightTab::Keywords;
             return;
         }
+        if cmd && pressed(Key::F) {
+            self.search.open = true;
+            return;
+        }
         if cmd && pressed(Key::Backspace) {
             self.trash_targets();
             return;
@@ -847,6 +871,12 @@ impl App {
                 self.scroll_grid = true;
             }
             ui.separator();
+            let q = ui.add(egui::TextEdit::singleline(&mut self.quick).hint_text("Filtra…").desired_width(130.0));
+            if q.changed() {
+                self.rebuild_view();
+                self.select_only_cursor();
+                self.scroll_grid = true;
+            }
             let before = self.prefs.sort;
             egui::ComboBox::from_id_salt("sort").selected_text(format!("Ordina: {}", self.prefs.sort.label())).show_ui(ui, |ui| {
                 for s in Sort::ALL {
@@ -918,6 +948,8 @@ impl App {
                 ui.label(egui::RichText::new(c).strong());
                 ui.add_space(14.0);
             }
+            self.saved_searches_panel(ui);
+            ui.add_space(14.0);
             ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM));
             for r in &self.prefs.recent {
                 let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
@@ -1338,6 +1370,8 @@ impl eframe::App for App {
         self.templates_window(&ctx);
         self.file_windows(&ctx);
         self.slideshow_tick(&ctx);
+        self.poll_index();
+        self.search_window(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));

@@ -113,7 +113,7 @@ fn peaking_overlay(rgb: &Rgb) -> ColorImage {
     out
 }
 
-fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
+pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
     let opts = DecoderOptions::default()
         .set_strict_mode(false)
         .jpeg_set_out_colorspace(ColorSpace::RGB)
@@ -195,13 +195,20 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
     }
 }
 
-pub fn thumb(path: &Path) -> Result<ThumbData, String> {
+/// Thumbnail pixels (longest side `THUMB_PX`) and orientation.
+pub fn thumb_rgb(path: &Path) -> Result<(Rgb, u8), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (rgb, orientation, _) = load_source(path, &bytes, THUMB_PX)?;
     let small = fit(rgb, THUMB_PX);
     if small.w == 0 {
         return Err("resize failed".into());
     }
+    Ok((small, orientation))
+}
+
+#[cfg(test)]
+pub fn thumb(path: &Path) -> Result<ThumbData, String> {
+    let (small, orientation) = thumb_rgb(path)?;
     Ok(ThumbData { image: to_color(&small), orientation })
 }
 

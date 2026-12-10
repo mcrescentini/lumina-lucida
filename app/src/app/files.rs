@@ -207,6 +207,9 @@ impl App {
             if ui.button("Apri cartella…   Cmd+O").clicked() {
                 self.pick_folder();
             }
+            if ui.button("Ricerca…   Cmd+F").clicked() {
+                self.search.open = true;
+            }
             if ui.button("Importa da scheda…   Cmd+Maiusc+I").clicked() {
                 self.open_ingest();
             }

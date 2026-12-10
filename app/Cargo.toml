@@ -26,6 +26,8 @@ dirs = "6"
 serde_json = "1"
 trash = "5"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+redb = "5.0.1"
+jpeg-encoder = "0.7.1"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

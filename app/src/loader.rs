@@ -45,7 +45,7 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn new(ctx: egui::Context) -> Self {
+    pub fn new(ctx: egui::Context, cache_dir: Option<PathBuf>) -> Self {
         let (tx, rx) = unbounded();
         let q: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let workers = num_cpus::get().saturating_sub(1).clamp(2, 12);
@@ -53,9 +53,10 @@ impl Loader {
             let q = q.clone();
             let tx = tx.clone();
             let ctx = ctx.clone();
+            let cache_dir = cache_dir.clone();
             std::thread::Builder::new()
                 .name(format!("decode-{n}"))
-                .spawn(move || worker(&q, &tx, &ctx))
+                .spawn(move || worker(&q, &tx, &ctx, cache_dir.as_deref()))
                 .expect("spawn decode worker");
         }
         Self { q, tx, rx, ctx }
@@ -122,7 +123,7 @@ impl Loader {
     }
 }
 
-fn worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context) {
+fn worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context, cache_dir: Option<&std::path::Path>) {
     loop {
         let job = {
             let mut g = q.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,7 +140,7 @@ fn worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context) {
         let Job { epoch, idx, path, kind } = job;
         // A broken file must never take the app down.
         let result = std::panic::catch_unwind(|| match kind {
-            Kind::Thumb => decode::thumb(&path).map(|data| Done::Thumb { epoch, idx, data }),
+            Kind::Thumb => crate::cache::thumb(cache_dir, &path).map(|data| Done::Thumb { epoch, idx, data }),
             Kind::Full => decode::full(&path).map(|data| Done::Full { epoch, idx, data: Box::new(data) }),
         });
         let done = match result {
