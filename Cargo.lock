@@ -1814,8 +1814,6 @@ dependencies = [
 [[package]]
 name = "heic-rs"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d49b15a89afa2dcb507a217880eb20df21aeadf04af40366a969f9b505a0c648"
 dependencies = [
  "rayon",
 ]
@@ -2356,6 +2354,7 @@ dependencies = [
  "epaint_default_fonts",
  "fast_image_resize",
  "hayro",
+ "heic-rs",
  "image",
  "jpeg-encoder 0.7.1",
  "jxl-oxide",

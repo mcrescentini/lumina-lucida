@@ -171,8 +171,11 @@ pub fn read_scan(item: &Item) -> Scanned {
     for p in [&item.jpeg, &item.other, &item.raw].into_iter().flatten() {
         // XMP sits in the first APP1 segments of a JPEG, and near the start of TIFF-based raws.
         let max = if catalog::is_raw(p) { 4 << 20 } else { 512 << 10 };
-        let Some(head) = read_head(p, max) else { continue };
-        let xmp = find_xmp(&head);
+        // HEIC: the XMP item may be anywhere, so the file is read whole (iPhone files are small).
+        let heif = crate::decode::is_heif(p);
+        let Some(head) = read_head(p, if heif { 64 << 20 } else { max }) else { continue };
+        let heif_xmp = if heif { crate::decode::heif_xmp(&head) } else { None };
+        let xmp = heif_xmp.as_deref().or_else(|| find_xmp(&head));
         if meta.is_none() {
             meta = xmp.and_then(parse_xmp);
         }

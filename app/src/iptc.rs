@@ -306,6 +306,9 @@ fn jpeg_head(p: &Path) -> Option<Vec<u8>> {
 }
 
 fn embedded_xmp(p: &Path) -> Option<String> {
+    if crate::decode::is_heif(p) {
+        return crate::decode::heif_xmp(&std::fs::read(p).ok()?);
+    }
     use std::io::Read;
     let max = if catalog::is_raw(p) { 4 << 20 } else { 1 << 20 };
     let mut buf = Vec::new();

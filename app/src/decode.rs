@@ -136,6 +136,73 @@ pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
     Ok(Rgb { w, h, px })
 }
 
+pub fn is_heif(path: &Path) -> bool {
+    matches!(catalog::ext_of(path).as_str(), "heic" | "heif" | "hif")
+}
+
+/// Colour space of a HEIF's primary image: its ICC profile, else what `nclx` declares
+/// (iPhones write Display P3; some cameras Rec. 2020). `None` = sRGB.
+fn heif_profile(b: &[u8]) -> Option<lucida_cms::Profile> {
+    let ctx = heic_rs::context::Context::open(b).ok()?;
+    let p = ctx.props(ctx.meta.primary).ok()?;
+    if let Some(icc) = p.icc
+        && let Ok(prof) = lucida_cms::Profile::parse(icc)
+    {
+        return Some(prof);
+    }
+    match p.nclx.map(|n| n.primaries) {
+        Some(11 | 12) => Some(lucida_cms::Builtin::DisplayP3.profile().clone()),
+        Some(9) => Some(lucida_cms::Builtin::Rec2020.profile().clone()),
+        _ => None,
+    }
+}
+
+fn heif_rgb(img: heic_rs::Image) -> Result<Rgb, String> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    if img.data.len() < w * h * 3 {
+        return Err("HEIC: dati incompleti".into());
+    }
+    Ok(Rgb { w, h, px: img.data })
+}
+
+/// HEIC/HEIF through the pure-Rust decoder: rotation and mirroring come from the HEIF `irot`/`imir`
+/// properties (already applied, so the orientation returned is always 1; the EXIF tag is only
+/// informative in HEIF), colours converted from Display P3 / Rec. 2020 to sRGB.
+pub fn decode_heif(b: &[u8]) -> Result<Rgb, String> {
+    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true);
+    let img = std::panic::catch_unwind(|| heic_rs::decode(b, &opts)).map_err(|_| "HEIC: errore interno del decoder".to_string())?.map_err(|e| format!("HEIC: {e}"))?;
+    let mut rgb = heif_rgb(img)?;
+    if let Some(p) = heif_profile(b) {
+        convert_to_srgb(&mut rgb, &p);
+    }
+    Ok(rgb)
+}
+
+/// The small thumbnail iPhones and cameras store inside a HEIC (about 320 px), in a few ms.
+pub fn heif_thumbnail(b: &[u8]) -> Option<Rgb> {
+    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true);
+    let img = std::panic::catch_unwind(|| heic_rs::decode_thumbnail(b, &opts)).ok()?.ok()??;
+    let mut rgb = heif_rgb(img).ok()?;
+    if let Some(p) = heif_profile(b) {
+        convert_to_srgb(&mut rgb, &p);
+    }
+    Some(rgb)
+}
+
+/// The XMP packet of a HEIC's primary image, wherever it sits in the file.
+pub fn heif_xmp(b: &[u8]) -> Option<String> {
+    let ctx = heic_rs::context::Context::open(b).ok()?;
+    let id = ctx.xmp_item(ctx.meta.primary)?;
+    let data = ctx.item_data(id).ok()?;
+    crate::meta::find_xmp(&data).map(str::to_string)
+}
+
+/// The EXIF TIFF block of a HEIC's primary image (for export into JPEG).
+pub fn heif_exif(b: &[u8]) -> Option<Vec<u8>> {
+    let ctx = heic_rs::context::Context::open(b).ok()?;
+    ctx.exif(ctx.meta.primary).ok()?.map(<[u8]>::to_vec)
+}
+
 /// Photoshop PSD/PSB: the merged (flattened) image Photoshop stores with "Maximize compatibility",
 /// read with PhotoSplice's PSD crate. RGB, grayscale and CMYK at 8, 16 and 32 bits; the embedded ICC
 /// profile is honoured.
@@ -505,6 +572,10 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
+    } else if is_heif(path) {
+        let rgb = decode_heif(bytes)?;
+        let desc = format!("HEIC {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
     } else if catalog::is_video(path) {
         let rgb = video_poster(path, want.clamp(THUMB_PX, 1920))?;
         let desc = format!("Video (fotogramma {}×{})", rgb.w, rgb.h);
@@ -558,6 +629,12 @@ pub fn quick_thumb(path: &Path) -> Option<ThumbData> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(1 << 20).read_to_end(&mut head).ok()?;
+    if is_heif(path) {
+        let bytes = std::fs::read(path).ok()?;
+        let mut rgb = heif_thumbnail(&bytes)?;
+        to_display(&mut rgb);
+        return Some(ThumbData { image: to_color(&rgb), orientation: 1 });
+    }
     let jpeg: &[u8] = if catalog::is_jpeg(path) {
         &head
     } else if head.starts_with(b"FUJIFILMCCD-RAW") {

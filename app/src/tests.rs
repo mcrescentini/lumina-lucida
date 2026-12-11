@@ -739,3 +739,88 @@ fn heic_probe() {
     let item = catalog::group([p.to_path_buf()]).remove(0);
     println!("scan: {:?}", meta::read_scan(&item));
 }
+
+/// Every HEIC in rawwe/: decode result, size against the HEIF-oriented size, timing.
+#[test]
+fn heic_user_survey() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| catalog::ext_of(p) == "heic").collect();
+    files.sort();
+    let (mut ok, mut bad) = (0, 0);
+    for p in &files {
+        let t = std::time::Instant::now();
+        match decode::full(p) {
+            Ok(f) => {
+                ok += 1;
+                println!("{:<22} {:?} orient {} {:>4} ms", p.file_name().unwrap().to_string_lossy(), f.size, f.orientation, t.elapsed().as_millis());
+            }
+            Err(e) => {
+                bad += 1;
+                println!("{:<22} ERROR {e}", p.file_name().unwrap().to_string_lossy());
+            }
+        }
+    }
+    println!("HEIC: {ok} ok, {bad} errors");
+}
+
+/// HEIC from the user's iPhone: orientation, embedded thumbnail, colours vs macOS, export to JPEG.
+#[test]
+fn heic_user_end_to_end() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    let rotated = src.join("IMG_9716.heic"); // portrait (EXIF says Rotate 90 CW, HEIF irot does it)
+    if !rotated.exists() {
+        return;
+    }
+    // 1. Orientation: shown as portrait exactly once.
+    let f = decode::full(&rotated).unwrap();
+    assert_eq!((f.size, f.orientation), ([3024, 4032], 1), "portrait, not rotated twice");
+    let upside = decode::full(&src.join("IMG_9746.heic")).unwrap();
+    assert_eq!(upside.orientation, 1);
+    // 2. Embedded thumbnail: fast.
+    let t = std::time::Instant::now();
+    let q = decode::quick_thumb(&rotated).expect("HEIC thumbnail");
+    let qt = t.elapsed();
+    println!("HEIC thumbnail {:?} in {qt:?}", q.image.size);
+    assert!(q.image.size[1] > q.image.size[0], "thumbnail is portrait too");
+    assert!(qt.as_millis() < 60);
+    // 3. Colours against macOS's own conversion (ImageIO via sips, Display P3 → sRGB JPEG).
+    if cfg!(target_os = "macos") {
+        let tmp = tempfile::tempdir().unwrap();
+        let mac = tmp.path().join("mac.png");
+        let ok = std::process::Command::new("sips").args(["-s", "format", "png", "-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc"]).arg(&rotated).arg("--out").arg(&mac).output().map(|o| o.status.success()).unwrap_or(false);
+        if ok {
+            let mut m = image::open(&mac).unwrap().to_rgb8();
+            let (ours, _) = decode::source_rgb(&rotated).unwrap();
+            // sips keeps the stored pixels and only tags the orientation: turn them like a viewer.
+            if (m.width() as usize, m.height() as usize) == (ours.h, ours.w) {
+                m = image::imageops::rotate90(&m);
+            }
+            assert_eq!((m.width() as usize, m.height() as usize), (ours.w, ours.h), "same orientation as macOS");
+            let mut diff = 0f64;
+            let mut n = 0f64;
+            for y in (0..ours.h).step_by(17) {
+                for x in (0..ours.w).step_by(17) {
+                    let a = &ours.px[(y * ours.w + x) * 3..][..3];
+                    let b = m.get_pixel(x as u32, y as u32).0;
+                    diff += (0..3).map(|c| (f64::from(a[c]) - f64::from(b[c])).abs()).sum::<f64>() / 3.0;
+                    n += 1.0;
+                }
+            }
+            println!("mean difference vs macOS: {:.2} levels", diff / n);
+            assert!(diff / n < 3.0, "colours match macOS within 3 levels on average");
+        }
+    }
+    // 4. Export to JPEG: upright pixels, EXIF orientation 1, camera EXIF and GPS kept.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(&rotated, dir.path().join("IMG_9716.heic")).unwrap();
+    let item = catalog::scan(dir.path()).unwrap().items.remove(0);
+    let o = crate::output::ExportOptions { long_side: 0, meta: crate::output::MetaMode::All, ..Default::default() };
+    let out = crate::output::export_item(&item, 1, dir.path(), &o).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let e = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&bytes)).unwrap();
+    assert_eq!(e.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)), Some(1));
+    assert!(e.get_field(exif::Tag::Model, exif::In::PRIMARY).is_some(), "camera EXIF kept");
+    assert!(e.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).is_some(), "GPS kept");
+    assert_eq!(decode::full(&out).unwrap().size, [3024, 4032]);
+}

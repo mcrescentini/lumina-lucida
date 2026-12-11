@@ -167,6 +167,16 @@ fn export_xmp(item: &Item, mode: MetaMode) -> Option<String> {
 
 /// The source's EXIF segment payload (from the JPEG, or the RAW's embedded preview).
 fn source_exif(item: &Item) -> Option<Vec<u8>> {
+    if let Some(o) = item.other.as_deref().filter(|p| crate::decode::is_heif(p)) {
+        // HEIC: the Exif item becomes a JPEG APP1 segment.
+        let tiff = crate::decode::heif_exif(&std::fs::read(o).ok()?)?;
+        let tiff = tiff.strip_prefix(b"Exif\0\0").unwrap_or(&tiff);
+        let mut seg = vec![0xFF, 0xE1];
+        seg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+        seg.extend_from_slice(b"Exif\0\0");
+        seg.extend_from_slice(tiff);
+        return (tiff.len() + 8 <= 65535).then_some(seg);
+    }
     let bytes = std::fs::read(item.jpeg.as_deref().or(item.raw.as_deref())?).ok()?;
     let jpeg: &[u8] = if catalog::is_raw(item.display()) && item.jpeg.is_none() { lucida_raw::embedded_preview(&bytes)?.jpeg } else { &bytes };
     let (segs, _) = jpegmeta::segments(jpeg).ok()?;

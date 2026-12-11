@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/raw", "crates/cms", "crates/codecs", "crates/psd"]
+members = ["app", "crates/raw", "crates/cms", "crates/codecs", "crates/psd", "crates/heic-rs"]
 default-members = ["app"]
 
 [profile.dev]
@@ -12,3 +12,7 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# heic-rs with a thumbnail decode entry point (see crates/heic-rs/README.md).
+[patch.crates-io]
+heic-rs = { path = "crates/heic-rs" }
