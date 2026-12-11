@@ -313,3 +313,16 @@ fn reads_photoshop_files() {
     assert!(c.r() < 40 && c.g() > 200 && c.b() > 200, "cyan: {c:?}");
     assert_eq!(catalog::scan(dir.path()).unwrap().items.len(), 3);
 }
+
+/// The user's DJI DNG (preview 960×720) develops at sensor resolution (needs `rawwe/`).
+#[test]
+fn user_dji_dng_develops() {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe/DJI_20261010112312_0001_D.DNG");
+    if !p.exists() {
+        return;
+    }
+    let t = std::time::Instant::now();
+    let f = decode::full_developed(&p).unwrap();
+    println!("DJI DNG developed {:?} in {:?}", f.size, t.elapsed());
+    assert!(f.size[0] > 3000);
+}

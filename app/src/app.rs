@@ -207,6 +207,8 @@ pub struct App {
     remote_rx: Option<crossbeam_channel::Receiver<crate::remote::Request>>,
     script_selecting: bool,
     about_open: bool,
+    /// Items whose RAW was (or is being) developed automatically.
+    developed: HashSet<usize>,
     displays: Vec<crate::display::Display>,
     display_rx: Option<std::sync::mpsc::Receiver<crate::display::Detection>>,
     display_now: Option<(u32, u64)>,
@@ -235,7 +237,9 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
-        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        prefs.recent.retain(|p| p.is_dir());
+        theme::install_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx, prefs.light_theme);
         let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
@@ -279,6 +283,7 @@ impl App {
             remote_rx: crate::remote::serve(cc.egui_ctx.clone()),
             script_selecting: false,
             about_open: false,
+            developed: HashSet::new(),
             displays: Vec::new(),
             display_rx: crate::display::detect_async(),
             display_now: None,
@@ -348,6 +353,7 @@ impl App {
         self.metas.clear();
         self.dates.clear();
         self.gps.clear();
+        self.developed.clear();
         self.metaui.invalidate();
         self.haystack.clear();
         // Item indices change: metadata undo no longer applies, file operations still do.
@@ -624,7 +630,18 @@ impl App {
 
     /// Current image first, then its neighbours: queued so that the current one is decoded first.
     fn request_fulls(&mut self) {
-        let Some(_) = self.current() else { return };
+        let Some(cur) = self.current() else { return };
+        // A small camera preview (DJI DNGs carry 960×720, some Sony 1616 px): develop the sensor
+        // data in the background so the photo under the cursor is shown at full resolution.
+        if let Some(f) = self.fulls.get(&cur)
+            && f.source.starts_with("Anteprima incorporata")
+            && f.size[0].max(f.size[1]) < 2000
+            && let Some(raw) = self.items[cur].raw.clone()
+            && self.developed.insert(cur)
+        {
+            self.loader.want(self.epoch, cur, raw, Kind::Develop);
+            self.status = "Anteprima piccola: sviluppo del RAW in corso…".into();
+        }
         let c = self.cursor as isize;
         let mut order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
         if self.mode == Mode::Compare {
@@ -882,7 +899,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Lucida").strong().size(15.0));
+            ui.label(egui::RichText::new("Lucida").font(theme::semibold(15.0)));
             ui.add_space(8.0);
             self.menus(ui);
             ui.add_space(8.0);
@@ -1074,7 +1091,7 @@ impl App {
         let mut action: Option<Change> = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&item.name).strong().size(14.0));
+            ui.label(egui::RichText::new(&item.name).font(theme::semibold(14.0)));
             ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM()));
             ui.add_space(8.0);
             ui.label(egui::RichText::new("VALUTAZIONE").small().color(theme::TEXT_DIM()));
@@ -1129,7 +1146,9 @@ impl App {
                     ui.end_row();
                     for (k, v) in &full.exif {
                         ui.label(egui::RichText::new(k).color(theme::TEXT_DIM()));
-                        ui.label(v);
+                        // Exposure values in the monospaced face, as PhotoSplice shows numbers.
+                        let numeric = matches!(k.as_str(), "Tempo" | "Diaframma" | "ISO" | "Focale" | "Compensazione" | "Data scatto");
+                        ui.label(if numeric { egui::RichText::new(v).monospace() } else { egui::RichText::new(v) });
                         ui.end_row();
                     }
                 }
@@ -1373,7 +1392,7 @@ impl App {
         }
         let meta = self.metas.get(&idx).copied().unwrap_or_default();
         let text = self.osd_text(idx);
-        let galley = painter.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
+        let galley = painter.layout_no_wrap(text, theme::medium(12.5), Color32::WHITE);
         let w = galley.size().x + 100.0;
         let bg = Rect::from_min_size(rect.left_top() + vec2(12.0, 12.0), vec2(w, 26.0));
         painter.rect_filled(bg, CornerRadius::same(6), Color32::from_black_alpha(150));
@@ -1453,6 +1472,7 @@ impl App {
             self.display_now = key;
             crate::decode::set_display_profile(chosen.and_then(|d| d.icc.as_deref().map(|v| v.as_slice())));
             // Everything on screen was converted for the previous display.
+            self.developed.clear();
             self.thumbs.clear();
             self.thumb_req.clear();
             self.fulls.clear();

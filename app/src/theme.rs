@@ -4,7 +4,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{Color32, CornerRadius, FontId, Stroke, TextStyle, Visuals};
+use std::sync::Arc;
+
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -36,6 +38,37 @@ token!(ACCENT, 0x5B8DEF, 0x007AFF);
 token!(CELL, 0x262D3C, 0xF7F7FA);
 token!(CELL_SELECTED, 0x34466B, 0xC9DBFF);
 token!(STAR, 0xF5C04A, 0xE0A100);
+
+/// Inter for the interface and JetBrains Mono for numbers, as in PhotoSplice (both SIL OFL 1.1,
+/// licences in `assets/fonts`). Named families `medium` and `semibold` for emphasis.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut add = |name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    };
+    add("Inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf"));
+    add("Inter-Medium", include_bytes!("../../assets/fonts/Inter-Medium.ttf"));
+    add("Inter-SemiBold", include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"));
+    add("JetBrainsMono", include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"));
+    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "Inter".into());
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "JetBrainsMono".into());
+    // Named weights fall back to the default stack (emoji, symbols such as ★).
+    let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (fam, primary) in [("medium", "Inter-Medium"), ("semibold", "Inter-SemiBold")] {
+        let mut stack = vec![primary.to_string()];
+        stack.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(fam.into()), stack);
+    }
+    ctx.set_fonts(fonts);
+}
+
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+pub fn medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("medium".into()))
+}
 
 pub fn apply_theme(ctx: &egui::Context, light: bool) {
     LIGHT.store(light, Ordering::Relaxed);
@@ -74,7 +107,7 @@ pub fn apply_theme(ctx: &egui::Context, light: bool) {
             (TextStyle::Small, FontId::proportional(10.5)),
             (TextStyle::Body, FontId::proportional(12.5)),
             (TextStyle::Button, FontId::proportional(12.5)),
-            (TextStyle::Heading, FontId::proportional(16.0)),
+            (TextStyle::Heading, semibold(15.0)),
             (TextStyle::Monospace, FontId::monospace(12.0)),
         ]
         .into();
