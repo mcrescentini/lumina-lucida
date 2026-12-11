@@ -27,6 +27,7 @@ mod workspace;
 pub mod layout;
 mod views;
 mod renameui;
+mod exportui;
 mod filter;
 pub mod menu;
 mod settings;
@@ -256,6 +257,7 @@ pub struct App {
     about_open: bool,
     settings_open: bool,
     renameui: renameui::RenameUi,
+    exportui: exportui::ExportUi,
     nav: layout::NavUi,
     /// Menu choices from the native bar, run at the start of the next frame.
     menu_queue: Vec<String>,
@@ -356,6 +358,7 @@ impl App {
             about_open: false,
             settings_open: false,
             renameui: renameui::RenameUi::default(),
+            exportui: exportui::ExportUi::default(),
             nav: layout::NavUi::default(),
             menu_queue: Vec::new(),
             #[cfg(target_os = "macos")]

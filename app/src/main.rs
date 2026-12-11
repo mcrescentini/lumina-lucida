@@ -122,12 +122,25 @@ fn cli(args: &[String]) -> Option<i32> {
                 Some(1)
             }
         },
+        ["convert", rest @ ..] => {
+            let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
+            match output::convert_cli(&rest) {
+                Ok(msg) => {
+                    println!("{msg}");
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    Some(1)
+                }
+            }
+        }
         ["completions", shell] => {
             print!("{}", completions(shell));
             Some(0)
         }
         ["--help"] | ["-h"] => {
-            println!("lucida [--new] [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida completions bash|zsh");
+            println!("lucida [--new] [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…\nlucida completions bash|zsh");
             Some(0)
         }
         ["--new", ..] => None,
@@ -141,7 +154,7 @@ fn cli(args: &[String]) -> Option<i32> {
 }
 
 fn completions(shell: &str) -> String {
-    let words = "cache index completions --remote --help";
+    let words = "cache index convert completions --remote --help";
     match shell {
         "zsh" => format!("#compdef lucida\n_arguments '1: :({words})' '*:file:_files'\n"),
         _ => format!("_lucida() {{ local cur=${{COMP_WORDS[COMP_CWORD]}}; if [ $COMP_CWORD -eq 1 ]; then COMPREPLY=( $(compgen -W \"{words}\" -- \"$cur\") $(compgen -f -- \"$cur\") ); else COMPREPLY=( $(compgen -f -- \"$cur\") ); fi; }}\ncomplete -F _lucida lucida\n"),

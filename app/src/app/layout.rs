@@ -570,7 +570,7 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.label(RichText::new(tx!("Trascina le foto su un predefinito per esportarle.", "Drag photos onto a preset to export them.")).small().color(theme::TEXT_DIM()));
             ui.add_space(4.0);
-            for (n, p) in self.prefs.export_presets.iter().enumerate() {
+            for (n, p) in self.all_export_presets().iter().enumerate() {
                 let r = ui.add_sized([ui.available_width(), 28.0], egui::Button::new(format!("⇪  {}", p.name)));
                 if r.clicked() && has {
                     run = Some(format!("export.run {n}"));
@@ -584,7 +584,7 @@ impl App {
                 r.on_hover_text(tx!("Clic: esporta la selezione con questo predefinito", "Click: export the selection with this preset"));
             }
             if self.prefs.export_presets.is_empty() {
-                ui.label(RichText::new(tx!("Nessun predefinito: salvane uno dalla finestra Esporta.", "No presets yet: save one from the Export window.")).color(theme::TEXT_DIM()));
+                ui.label(RichText::new(tx!("Salva altri predefiniti dalla finestra Esporta.", "Save more presets from the Export window.")).small().color(theme::TEXT_DIM()));
             }
             ui.add_space(6.0);
             if ui.add_enabled(has, egui::Button::new(tx!("Esporta…", "Export…"))).clicked() {

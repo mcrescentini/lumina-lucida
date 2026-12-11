@@ -152,6 +152,108 @@ pub fn patch_exif_orientation(b: &[u8], value: u8) -> Option<Vec<u8>> {
     None
 }
 
+/// Sets EXIF XResolution / YResolution (IFD0, RATIONAL) to `ppi`/1 and the unit to inches, in
+/// place. Returns `None` when the tags are not there.
+pub fn patch_exif_resolution(b: &[u8], ppi: u32) -> Option<Vec<u8>> {
+    let (segs, _) = segments(b).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE1 && b[s.payload.clone()].starts_with(b"Exif\0\0"))?;
+    let tiff = s.payload.start + 6;
+    let le = match b.get(tiff..tiff + 2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| -> Option<u16> {
+        let x = [*b.get(o)?, *b.get(o + 1)?];
+        Some(if le { u16::from_le_bytes(x) } else { u16::from_be_bytes(x) })
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        let x = [*b.get(o)?, *b.get(o + 1)?, *b.get(o + 2)?, *b.get(o + 3)?];
+        Some(if le { u32::from_le_bytes(x) } else { u32::from_be_bytes(x) })
+    };
+    let w32 = |v: u32| if le { v.to_le_bytes() } else { v.to_be_bytes() };
+    let ifd0 = tiff + u32_at(tiff + 4)? as usize;
+    let count = usize::from(u16_at(ifd0)?);
+    let mut out = b.to_vec();
+    let mut found = false;
+    for i in 0..count.min(512) {
+        let e = ifd0 + 2 + i * 12;
+        if e + 12 > s.payload.end {
+            return None;
+        }
+        match (u16_at(e)?, u16_at(e + 2)?) {
+            (0x011A | 0x011B, 5) => {
+                let at = tiff + u32_at(e + 8)? as usize;
+                if at + 8 > s.payload.end {
+                    return None;
+                }
+                out[at..at + 4].copy_from_slice(&w32(ppi));
+                out[at + 4..at + 8].copy_from_slice(&w32(1));
+                found = true;
+            }
+            (0x0128, 3) => {
+                out[e + 8..e + 10].copy_from_slice(&if le { 2u16.to_le_bytes() } else { 2u16.to_be_bytes() });
+            }
+            _ => {}
+        }
+    }
+    found.then_some(out)
+}
+
+/// Removes the GPS IFD pointer (IFD0 tag 0x8825) from the EXIF segment: the entry is taken out of
+/// the directory and the following ones shift left, so no other offset changes. The orphan GPS
+/// bytes are zeroed too. Returns `None` when there is no GPS data.
+pub fn strip_exif_gps(b: &[u8]) -> Option<Vec<u8>> {
+    let (segs, _) = segments(b).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE1 && b[s.payload.clone()].starts_with(b"Exif\0\0"))?;
+    let tiff = s.payload.start + 6;
+    let le = match b.get(tiff..tiff + 2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| -> Option<u16> {
+        let x = [*b.get(o)?, *b.get(o + 1)?];
+        Some(if le { u16::from_le_bytes(x) } else { u16::from_be_bytes(x) })
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        let x = [*b.get(o)?, *b.get(o + 1)?, *b.get(o + 2)?, *b.get(o + 3)?];
+        Some(if le { u32::from_le_bytes(x) } else { u32::from_be_bytes(x) })
+    };
+    let ifd0 = tiff + u32_at(tiff + 4)? as usize;
+    let count = usize::from(u16_at(ifd0)?);
+    let end = ifd0 + 2 + count * 12 + 4;
+    if count == 0 || end > s.payload.end {
+        return None;
+    }
+    let i = (0..count).find(|&i| u16_at(ifd0 + 2 + i * 12) == Some(0x8825))?;
+    let gps = tiff + u32_at(ifd0 + 2 + i * 12 + 8)? as usize;
+    let mut out = b.to_vec();
+    // Zero the GPS directory's values (the entries and the data they point to).
+    if let Some(n) = u16_at(gps).map(usize::from)
+        && gps + 2 + n * 12 <= s.payload.end
+    {
+        for k in 0..n {
+            let e = gps + 2 + k * 12;
+            let (typ, cnt) = (u16_at(e + 2)?, u32_at(e + 4)? as usize);
+            let size = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8].get(usize::from(typ)).copied().unwrap_or(1) * cnt;
+            if size > 4 {
+                let at = tiff + u32_at(e + 8)? as usize;
+                if at + size <= s.payload.end {
+                    out[at..at + size].fill(0);
+                }
+            }
+        }
+        out[gps + 2..gps + 2 + n * 12].fill(0);
+    }
+    let e = ifd0 + 2 + i * 12;
+    out.copy_within(e + 12..end, e);
+    out[end - 12..end].fill(0);
+    let c = (count - 1) as u16;
+    out[ifd0..ifd0 + 2].copy_from_slice(&if le { c.to_le_bytes() } else { c.to_be_bytes() });
+    Some(out)
+}
+
 /// Replaces every occurrence of the 19-byte EXIF date `old` with `new` inside the EXIF segment
 /// (DateTimeOriginal, DateTimeDigitized, DateTime): same length, nothing moves.
 pub fn patch_exif_dates(b: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {

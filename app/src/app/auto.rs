@@ -213,10 +213,12 @@ impl App {
                 }
             }
             "export.run" => {
+                // Quick export: the selection, in the background, with the n-th preset.
                 let n: usize = arg.parse().map_err(|_| "export.run <n>")?;
-                let p = self.prefs.export_presets.get(n).cloned().ok_or("preset")?;
-                self.prefs.export = p.opts;
-                self.output.open = Some(super::outputui::Task::Export);
+                let p = self.all_export_presets().get(n).cloned().ok_or("preset")?;
+                let items = self.target_items();
+                let ctx = self.ctx.clone();
+                self.start_export(&ctx, items, p.opts);
             }
             "iptc.set" => {
                 let (field, text) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -398,7 +400,8 @@ impl App {
             "dirs" => self.prefs.show_dirs = !self.prefs.show_dirs,
             "export.preset" => {
                 let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;
-                let p = self.prefs.export_presets.get(n).cloned().ok_or("preset")?;
+                let p = self.all_export_presets().get(n).cloned().ok_or("preset")?;
+                self.exportui.preset_name = p.name;
                 self.prefs.export = p.opts;
                 self.output.open = Some(super::outputui::Task::Export);
             }

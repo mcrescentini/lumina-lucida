@@ -32,7 +32,148 @@ pub struct ExportPreset {
     pub opts: ExportOptions,
 }
 
+/// Where exports go, as in Bridge's "Save to".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Location {
+    /// Chosen when the export starts.
+    #[default]
+    Ask,
+    /// Next to each original.
+    Original,
+    Folder(PathBuf),
+}
+
+/// What to do when a file with the same name is already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Conflict {
+    #[default]
+    Unique,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ResizeMode {
+    #[default]
+    None,
+    Percent,
+    /// Fit inside width × height.
+    Fit,
+    LongSide,
+    ShortSide,
+    Width,
+    Height,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Unit {
+    #[default]
+    Px,
+    Cm,
+    In,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Resample {
+    /// Bicubic (smooth gradients): Catmull-Rom.
+    Bicubic,
+    /// Bicubic sharper (reduction): Lanczos-3.
+    #[default]
+    BicubicSharper,
+    /// Bicubic smoother (enlargement): Mitchell.
+    BicubicSmoother,
+    Bilinear,
+    Nearest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Resize {
+    pub mode: ResizeMode,
+    pub percent: f32,
+    /// Width (or the single dimension for long side, short side, width, height) in `unit`.
+    pub w: f32,
+    pub h: f32,
+    pub unit: Unit,
+    pub ppi: u32,
+    pub no_enlarge: bool,
+    pub method: Resample,
+}
+
+impl Default for Resize {
+    fn default() -> Self {
+        Resize { mode: ResizeMode::LongSide, percent: 50.0, w: 2048.0, h: 2048.0, unit: Unit::Px, ppi: 300, no_enlarge: true, method: Resample::BicubicSharper }
+    }
+}
+
+impl Resize {
+    fn px(&self, v: f32) -> f64 {
+        let v = f64::from(v.max(0.0));
+        match self.unit {
+            Unit::Px => v,
+            Unit::In => v * f64::from(self.ppi),
+            Unit::Cm => v / 2.54 * f64::from(self.ppi),
+        }
+    }
+
+    /// The output size for a `w`×`h` image.
+    pub fn target(&self, w: usize, h: usize) -> (usize, usize) {
+        if w == 0 || h == 0 {
+            return (w, h);
+        }
+        let (fw, fh) = (w as f64, h as f64);
+        let scale = match self.mode {
+            ResizeMode::None => 1.0,
+            ResizeMode::Percent => f64::from(self.percent.max(0.1)) / 100.0,
+            ResizeMode::Fit => (self.px(self.w) / fw).min(self.px(self.h) / fh),
+            ResizeMode::LongSide => self.px(self.w) / fw.max(fh),
+            ResizeMode::ShortSide => self.px(self.w) / fw.min(fh),
+            ResizeMode::Width => self.px(self.w) / fw,
+            ResizeMode::Height => self.px(self.w) / fh,
+        };
+        let scale = if self.no_enlarge { scale.min(1.0) } else { scale };
+        if scale.is_nan() || scale <= 0.0 || (scale - 1.0).abs() < 1e-9 {
+            return (w, h);
+        }
+        (((fw * scale).round() as usize).max(1), ((fh * scale).round() as usize).max(1))
+    }
+}
+
+/// Resamples to exactly `nw`×`nh`.
+pub fn resample(src: Rgb, nw: usize, nh: usize, method: Resample) -> Rgb {
+    use fast_image_resize as fr;
+    if (src.w, src.h) == (nw, nh) || src.w == 0 || src.h == 0 {
+        return src;
+    }
+    let (w, h) = (src.w as u32, src.h as u32);
+    let Ok(from) = fr::images::Image::from_vec_u8(w, h, src.px, fr::PixelType::U8x3) else {
+        return Rgb { w: 0, h: 0, px: Vec::new() };
+    };
+    let mut to = fr::images::Image::new(nw as u32, nh as u32, fr::PixelType::U8x3);
+    let alg = match method {
+        Resample::Bicubic => fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom),
+        Resample::BicubicSharper => fr::ResizeAlg::Convolution(fr::FilterType::Lanczos3),
+        Resample::BicubicSmoother => fr::ResizeAlg::Convolution(fr::FilterType::Mitchell),
+        Resample::Bilinear => fr::ResizeAlg::Convolution(fr::FilterType::Bilinear),
+        Resample::Nearest => fr::ResizeAlg::Nearest,
+    };
+    if fr::Resizer::new().resize(&from, &mut to, Some(&fr::ResizeOptions::new().resize_alg(alg))).is_err() {
+        return Rgb { w: 0, h: 0, px: Vec::new() };
+    }
+    Rgb { w: nw, h: nh, px: to.into_vec() }
+}
+
+/// Bridge's JPEG quality scale 0–12 ↔ encoder quality 1–100.
+pub fn quality_from_12(q: u8) -> u8 {
+    (30 + u32::from(q.min(12)) * 70 / 12) as u8
+}
+
+pub fn quality_to_12(q: u8) -> u8 {
+    ((f32::from(q.clamp(30, 100)) - 30.0) * 12.0 / 70.0).round() as u8
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExportOptions {
     pub format: Format,
     pub quality: u8,
@@ -46,12 +187,156 @@ pub struct ExportOptions {
     pub watermark: String,
     /// Develop RAW files from the sensor data instead of using their preview.
     pub develop_raw: bool,
+    pub location: Location,
+    /// Subfolder created inside the destination; empty = none.
+    pub subfolder: String,
+    pub conflict: Conflict,
+    /// Size settings; `None` means "long side = `long_side` px" (also settings saved before these existed).
+    pub resize: Option<Resize>,
+    pub remove_location: bool,
+    /// Metadata template (by name) applied to the exported copies.
+    pub template: String,
+    pub template_replace: bool,
+    /// Keywords added to every copy, separated by ";".
+    pub keywords: String,
+    /// The template's operations, looked up by the caller before exporting.
+    #[serde(skip)]
+    pub template_edits: Vec<crate::iptc::Edit>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        Self { format: Format::Jpeg, quality: 90, long_side: 2048, sharpen: 0.3, meta: MetaMode::All, rename: String::new(), watermark: String::new(), develop_raw: false }
+        Self {
+            format: Format::Jpeg,
+            quality: 90,
+            long_side: 2048,
+            sharpen: 0.3,
+            meta: MetaMode::All,
+            rename: String::new(),
+            watermark: String::new(),
+            develop_raw: false,
+            location: Location::Ask,
+            subfolder: String::new(),
+            conflict: Conflict::Unique,
+            resize: None,
+            remove_location: false,
+            template: String::new(),
+            template_replace: false,
+            keywords: String::new(),
+            template_edits: Vec::new(),
+        }
     }
+}
+
+impl ExportOptions {
+    pub fn resize(&self) -> Resize {
+        self.resize.unwrap_or(if self.long_side > 0 { Resize { w: self.long_side as f32, ..Resize::default() } } else { Resize { mode: ResizeMode::None, ..Resize::default() } })
+    }
+
+    /// The folder an item's export goes to (`None` for `Location::Ask`: the caller asks first).
+    pub fn dest_for(&self, item: &Item, asked: Option<&Path>) -> Option<PathBuf> {
+        let base = match &self.location {
+            Location::Ask => asked?.to_path_buf(),
+            Location::Original => item.dir.clone(),
+            Location::Folder(f) => f.clone(),
+        };
+        let sub = ingest::sanitize(self.subfolder.trim());
+        Some(if sub.is_empty() { base } else { base.join(sub) })
+    }
+
+    /// The edits applied to the exported XMP: template, then extra keywords.
+    fn meta_edits(&self) -> Vec<crate::iptc::Edit> {
+        use crate::iptc::{Edit, Mode};
+        let mut out: Vec<Edit> = self.template_edits.iter().filter(|e| !e.text.trim().is_empty()).map(|e| Edit { mode: if self.template_replace { Mode::Replace } else { e.mode }, ..e.clone() }).collect();
+        let kw: Vec<&str> = self.keywords.split(';').map(str::trim).filter(|k| !k.is_empty()).collect();
+        if !kw.is_empty() {
+            out.push(Edit { field: "keywords".into(), mode: Mode::Append, text: kw.join(", ") });
+        }
+        out
+    }
+}
+
+/// `lucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out DIR] PATH…`:
+/// files are converted whatever they are; for folders, the HEIC/HEIF files they contain.
+/// Copies go next to the originals (or into `--out`); names already taken get "_1", "_2"…
+pub fn convert_cli(args: &[String]) -> Result<String, String> {
+    let usage = "lucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…";
+    let mut o = builtin_presets().remove(0).opts;
+    let mut paths = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or_else(|| format!("{a}: valore mancante\n{usage}"));
+        match a.as_str() {
+            "--to" => {
+                o.format = match val()?.to_ascii_lowercase().as_str() {
+                    "jpg" | "jpeg" => Format::Jpeg,
+                    "png" => Format::Png,
+                    "tif" | "tiff" => Format::Tiff,
+                    other => return Err(format!("formato sconosciuto: {other}\n{usage}")),
+                }
+            }
+            "--quality" => o.quality = quality_from_12(val()?.parse().map_err(|_| usage.to_string())?),
+            "--long-side" => o.resize = Some(Resize { mode: ResizeMode::LongSide, w: val()?.parse().map_err(|_| usage.to_string())?, ..Resize::default() }),
+            "--out" => o.location = Location::Folder(PathBuf::from(val()?)),
+            s if s.starts_with('-') => return Err(usage.to_string()),
+            p => paths.push(PathBuf::from(p)),
+        }
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        if p.is_dir() {
+            let mut inside: Vec<PathBuf> = std::fs::read_dir(p).map_err(|e| format!("{}: {e}", p.display()))?.flatten().map(|e| e.path()).filter(|f| decode::is_heif(f)).collect();
+            inside.sort();
+            files.extend(inside);
+        } else if p.is_file() {
+            files.push(p.clone());
+        } else {
+            return Err(format!("{}: non trovato", p.display()));
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("nessun file da convertire\n{usage}"));
+    }
+    // One item per file (a HEIC and a JPEG with the same name are separate photos here).
+    let items: Vec<Item> = files.into_iter().flat_map(|f| catalog::group([f])).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new((0usize, Vec::<String>::new()));
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let Some(dest) = o.dest_for(item, None) else { break };
+                    let r = export_one(item, i + 1, &dest, &o);
+                    let mut d = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    match r {
+                        Ok(Some(p)) => {
+                            d.0 += 1;
+                            println!("{} → {}", item.display().display(), p.display());
+                        }
+                        Ok(None) => {}
+                        Err(e) => d.1.push(format!("{}: {e}", item.display().display())),
+                    }
+                }
+            });
+        }
+    });
+    let (n, errors) = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if errors.is_empty() {
+        Ok(format!("Convertiti: {n}"))
+    } else {
+        Err(format!("Convertiti: {n}, errori: {}\n{}", errors.len(), errors.join("\n")))
+    }
+}
+
+/// Built-in presets offered next to the user's.
+pub fn builtin_presets() -> Vec<ExportPreset> {
+    vec![ExportPreset {
+        name: "HEIC → JPEG".into(),
+        opts: ExportOptions { quality: quality_from_12(11), sharpen: 0.0, resize: Some(Resize { mode: ResizeMode::None, ..Resize::default() }), location: Location::Original, ..ExportOptions::default() },
+    }]
 }
 
 /// Applies an EXIF orientation to the pixels.
@@ -144,10 +429,19 @@ pub fn watermark(img: &mut Rgb, text: &str) {
     }
 }
 
-/// XMP to embed: all of the source's, only rights/creator, or nothing.
-fn export_xmp(item: &Item, mode: MetaMode) -> Option<String> {
-    if mode == MetaMode::None {
+/// XMP to embed: all of the source's, only rights/creator, or nothing; then the template and
+/// extra keywords.
+fn export_xmp(item: &Item, mode: MetaMode, edits: &[crate::iptc::Edit]) -> Option<String> {
+    if mode == MetaMode::None && edits.is_empty() {
         return None;
+    }
+    let x = base_xmp(item, mode)?;
+    if edits.is_empty() { Some(x) } else { crate::iptc::apply_edits(x, edits).ok() }
+}
+
+fn base_xmp(item: &Item, mode: MetaMode) -> Option<String> {
+    if mode == MetaMode::None {
+        return Some(xmp::empty_xmpmeta());
     }
     let all = crate::iptc::read_all(item);
     let mut x = xmp::empty_xmpmeta();
@@ -192,6 +486,35 @@ fn source_exif(item: &Item) -> Option<Vec<u8>> {
 }
 
 pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> Result<PathBuf, String> {
+    let ext = format_ext(o.format);
+    export_one(item, seq, dest, o).map(|r| r.unwrap_or_else(|| dest.join(format!("{}.{ext}", item.stem))))
+}
+
+fn format_ext(f: Format) -> &'static str {
+    match f {
+        Format::Jpeg => "jpg",
+        Format::Png => "png",
+        Format::Tiff => "tif",
+    }
+}
+
+/// Exports one photo into `dest`; `Ok(None)` when it was skipped because the name was taken.
+pub fn export_one(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> Result<Option<PathBuf>, String> {
+    let ctx = vars::Context::for_item(item, seq);
+    let stem = if o.rename.trim().is_empty() { item.stem.clone() } else { ingest::sanitize(&vars::expand(&o.rename, &ctx)) };
+    let ext = format_ext(o.format);
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+    let stem = match o.conflict {
+        Conflict::Unique => crate::fileops::free_stem(dest, &stem, &[ext.to_string(), "xmp".into()], &[]),
+        Conflict::Overwrite => stem,
+        Conflict::Skip if dest.join(format!("{stem}.{ext}")).exists() => return Ok(None),
+        Conflict::Skip => stem,
+    };
+    let out_path = dest.join(format!("{stem}.{ext}"));
+    // Never overwrite the source itself (e.g. JPEG → JPEG next to the original).
+    if item.files().iter().any(|f| rename_same(f, &out_path)) {
+        return Err(tx!("la copia sovrascriverebbe l'originale", "the copy would overwrite the original").into());
+    }
     let src_path = if o.develop_raw { item.raw.as_deref().unwrap_or(item.display()) } else { item.display() };
     let (rgb, orientation) = if o.develop_raw && item.raw.is_some() {
         let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
@@ -201,25 +524,22 @@ pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> R
     };
     let user_o = crate::meta::read_item(item).orientation.unwrap_or(orientation);
     let mut img = orient(rgb, user_o);
-    if o.long_side > 0 {
-        img = decode::fit(img, o.long_side);
+    let r = o.resize();
+    let (nw, nh) = r.target(img.w, img.h);
+    img = resample(img, nw, nh, r.method);
+    if img.w == 0 {
+        return Err(tx!("ridimensionamento fallito", "resize failed").into());
     }
     sharpen(&mut img, o.sharpen);
-    let ctx = vars::Context::for_item(item, seq);
     watermark(&mut img, &vars::expand(&o.watermark, &ctx));
-    let stem = if o.rename.trim().is_empty() { item.stem.clone() } else { ingest::sanitize(&vars::expand(&o.rename, &ctx)) };
-    let ext = match o.format {
-        Format::Jpeg => "jpg",
-        Format::Png => "png",
-        Format::Tiff => "tif",
-    };
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let stem = crate::fileops::free_stem(dest, &stem, &[ext.to_string()], &[]);
-    let out_path = dest.join(format!("{stem}.{ext}"));
+    let edits = o.meta_edits();
+    let ppi = u16::try_from(r.ppi.clamp(1, 65535)).unwrap_or(300);
     let bytes = match o.format {
         Format::Jpeg => {
             let mut buf = Vec::new();
-            jpeg_encoder::Encoder::new(&mut buf, o.quality.clamp(1, 100)).encode(&img.px, img.w as u16, img.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
+            let mut enc = jpeg_encoder::Encoder::new(&mut buf, o.quality.clamp(1, 100));
+            enc.set_density(jpeg_encoder::PixelDensity { density: (ppi, ppi), unit: jpeg_encoder::PixelDensityUnit::Inches });
+            enc.encode(&img.px, img.w as u16, img.h as u16, jpeg_encoder::ColorType::Rgb).map_err(|e| e.to_string())?;
             if o.meta == MetaMode::All
                 && let Some(exif) = source_exif(item)
             {
@@ -228,8 +548,12 @@ pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> R
                 with.extend_from_slice(&exif);
                 with.extend_from_slice(&buf[2..]);
                 buf = jpegmeta::patch_exif_orientation(&with, 1).unwrap_or(with);
+                buf = jpegmeta::patch_exif_resolution(&buf, u32::from(ppi)).unwrap_or(buf);
+                if o.remove_location {
+                    buf = jpegmeta::strip_exif_gps(&buf).unwrap_or(buf);
+                }
             }
-            if let Some(x) = export_xmp(item, o.meta) {
+            if let Some(x) = export_xmp(item, o.meta, &edits) {
                 buf = jpegmeta::replace_xmp(&buf, &xmp::wrap_packet(&x, 0))?;
             }
             buf
@@ -239,7 +563,7 @@ pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> R
             let mut cur = std::io::Cursor::new(Vec::new());
             let f = if o.format == Format::Png { image::ImageFormat::Png } else { image::ImageFormat::Tiff };
             im.write_to(&mut cur, f).map_err(|e| e.to_string())?;
-            if let Some(x) = export_xmp(item, o.meta) {
+            if let Some(x) = export_xmp(item, o.meta, &edits) {
                 // PNG/TIFF: metadata goes into a sidecar next to the export.
                 let _ = std::fs::write(dest.join(format!("{stem}.xmp")), xmp::wrap_packet(&x, 0));
             }
@@ -247,7 +571,11 @@ pub fn export_item(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> R
         }
     };
     crate::writer::atomic_write(&out_path, &bytes)?;
-    Ok(out_path)
+    Ok(Some(out_path))
+}
+
+fn rename_same(a: &Path, b: &Path) -> bool {
+    a == b || (b.exists() && std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok())
 }
 
 // ----- PDF -------------------------------------------------------------------------------------
@@ -495,6 +823,23 @@ mod tests {
         let img = image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
         img.save(dir.join(name)).unwrap();
         catalog::scan(dir).unwrap().items.into_iter().find(|i| i.name == name).unwrap()
+    }
+
+    #[test]
+    fn resize_targets() {
+        let r = |mode, w: f32, h: f32, unit, no_enlarge| Resize { mode, w, h, unit, ppi: 300, no_enlarge, percent: 25.0, ..Resize::default() };
+        assert_eq!(r(ResizeMode::LongSide, 2048.0, 0.0, Unit::Px, true).target(6000, 4000), (2048, 1365));
+        assert_eq!(r(ResizeMode::ShortSide, 1000.0, 0.0, Unit::Px, true).target(6000, 4000), (1500, 1000));
+        assert_eq!(r(ResizeMode::Fit, 1000.0, 1000.0, Unit::Px, true).target(4000, 6000), (667, 1000));
+        assert_eq!(r(ResizeMode::Width, 600.0, 0.0, Unit::Px, true).target(6000, 4000), (600, 400));
+        assert_eq!(r(ResizeMode::Height, 600.0, 0.0, Unit::Px, true).target(6000, 4000), (900, 600));
+        assert_eq!(r(ResizeMode::Percent, 0.0, 0.0, Unit::Px, true).target(6000, 4000), (1500, 1000));
+        assert_eq!(r(ResizeMode::LongSide, 10.0, 0.0, Unit::In, true).target(6000, 4000), (3000, 2000));
+        assert_eq!(r(ResizeMode::LongSide, 8000.0, 0.0, Unit::Px, true).target(6000, 4000), (6000, 4000), "no enlarging");
+        assert_eq!(r(ResizeMode::LongSide, 8000.0, 0.0, Unit::Px, false).target(6000, 4000), (8000, 5333));
+        assert_eq!(quality_from_12(12), 100);
+        assert_eq!(quality_to_12(quality_from_12(8)), 8);
+        assert_eq!(ExportOptions { long_side: 0, ..Default::default() }.resize().target(10, 10), (10, 10));
     }
 
     #[test]

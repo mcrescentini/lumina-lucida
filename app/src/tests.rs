@@ -878,7 +878,7 @@ fn layout_screenshots() {
         std::env::set_var("LUCIDA_NO_REMOTE", "1");
     }
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 940.0)).with_pixels_per_point(1.0).wgpu().build_eframe(|cc| crate::app::App::new(cc, Some(demo.clone())));
-    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"]), ("rename", &["workspace 0", "select.all", "rename"])];
+    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"]), ("rename", &["workspace 0", "select.all", "rename"]), ("export", &["workspace 0", "select.all", "export.preset 0"])];
     for (name, acts) in shots {
         for a in *acts {
             h.state_mut().act(a);
@@ -973,4 +973,59 @@ fn batch_rename_end_to_end() {
     assert!(crate::fileops::undo(&all).is_empty());
     let restored: Vec<String> = catalog::scan(d).unwrap().items.into_iter().map(|i| i.name).collect();
     assert_eq!(restored, ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.JPG"]);
+}
+
+/// Bridge-style export on a copy of a real iPhone HEIC: HEIC → JPEG preset, subfolder, conflict
+/// handling, size in cm at a given PPI, location removed, template + extra keywords.
+#[test]
+fn export_bridge_options() {
+    use crate::output::{self, Conflict, ExportOptions, Location, Resize, ResizeMode, Unit};
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe/IMG_9716.heic");
+    if !src.exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::copy(&src, dir.path().join("IMG_9716.heic")).unwrap();
+    let item = catalog::scan(dir.path()).unwrap().items.remove(0);
+    let gps = |p: &Path| exif::Reader::new().read_from_container(&mut std::io::Cursor::new(std::fs::read(p).unwrap())).ok().and_then(|e| e.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).map(|_| ()));
+    // 1. The built-in HEIC → JPEG preset: full size, next to the original, GPS kept.
+    let heic = output::builtin_presets().remove(0).opts;
+    assert_eq!(heic.location, Location::Original);
+    let a = output::export_one(&item, 1, &heic.dest_for(&item, None).unwrap(), &heic).unwrap().unwrap();
+    assert_eq!(a, dir.path().join("IMG_9716.jpg"));
+    assert_eq!(image::image_dimensions(&a).unwrap(), (3024, 4032));
+    assert!(gps(&a).is_some(), "GPS kept by default");
+    // 2. Same again: unique name, or skipped.
+    let b = output::export_one(&item, 1, dir.path(), &heic).unwrap().unwrap();
+    assert_eq!(b.file_name().unwrap(), "IMG_9716_1.jpg");
+    let skip = ExportOptions { conflict: Conflict::Skip, ..heic.clone() };
+    assert!(output::export_one(&item, 1, dir.path(), &skip).unwrap().is_none());
+    // 3. Long side 10 cm at 254 ppi = 1000 px, subfolder, no location, template + keywords.
+    let o = ExportOptions {
+        location: Location::Folder(dir.path().join("out")),
+        subfolder: "Web".into(),
+        resize: Some(Resize { mode: ResizeMode::LongSide, w: 10.0, unit: Unit::Cm, ppi: 254, ..Resize::default() }),
+        remove_location: true,
+        template: "x".into(),
+        template_edits: vec![crate::iptc::Edit { field: "creator".into(), mode: crate::iptc::Mode::Replace, text: "Studio Test".into() }],
+        keywords: "vacanze; mare ;".into(),
+        ..heic
+    };
+    let dest = o.dest_for(&item, None).unwrap();
+    assert_eq!(dest, dir.path().join("out/Web"));
+    let c = output::export_one(&item, 1, &dest, &o).unwrap().unwrap();
+    assert_eq!(image::image_dimensions(&c).unwrap(), (750, 1000));
+    assert!(gps(&c).is_none(), "location removed");
+    let bytes = std::fs::read(&c).unwrap();
+    let e = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(&bytes)).unwrap();
+    assert!(e.get_field(exif::Tag::Model, exif::In::PRIMARY).is_some(), "other EXIF kept");
+    assert_eq!(e.get_field(exif::Tag::XResolution, exif::In::PRIMARY).unwrap().display_value().to_string(), "254");
+    let x = crate::jpegmeta::read_xmp(&bytes).unwrap();
+    assert!(x.contains("Studio Test") && x.contains("vacanze") && x.contains("mare"), "{x}");
+    // 4. Never overwrite the source.
+    let same = ExportOptions { conflict: Conflict::Overwrite, location: Location::Original, ..ExportOptions::default() };
+    let jpg_dir = tempfile::tempdir().unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3])).save(jpg_dir.path().join("a.jpg")).unwrap();
+    let j = catalog::scan(jpg_dir.path()).unwrap().items.remove(0);
+    assert!(output::export_one(&j, 1, jpg_dir.path(), &same).is_err());
 }

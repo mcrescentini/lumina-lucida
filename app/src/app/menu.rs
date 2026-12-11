@@ -361,7 +361,8 @@ impl App {
         if templates.is_empty() {
             templates.push(item("templates", tx!("Crea un modello…", "Create a template…"), None, true));
         }
-        let mut export: Vec<Node> = self.prefs.export_presets.iter().enumerate().map(|(n, p)| item(format!("export.preset {n}"), p.name.clone(), None, has)).collect();
+        // Presets export straight away in the background, like Bridge's Quick Export.
+        let mut export: Vec<Node> = self.all_export_presets().into_iter().enumerate().map(|(n, p)| item(format!("export.run {n}"), p.name, None, has)).collect();
         if !export.is_empty() {
             export.push(Node::Sep);
         }

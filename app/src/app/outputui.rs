@@ -7,7 +7,7 @@ use egui::RichText;
 
 use super::App;
 use crate::catalog::Item;
-use crate::output::{self, ExportOptions, Format, MetaMode};
+use crate::output;
 use crate::{theme, vars};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub enum Task {
 
 pub enum Msg {
     Progress(usize, usize),
+    /// Extra line for the result (skipped files, errors).
+    Note(String),
     Done(Result<PathBuf, String>, usize),
 }
 
@@ -32,6 +34,7 @@ pub struct OutputUi {
     rx: Option<Receiver<Msg>>,
     progress: Option<(usize, usize)>,
     result: Option<(String, Option<PathBuf>)>,
+    notes: Vec<String>,
 }
 
 impl Default for OutputUi {
@@ -46,6 +49,7 @@ impl Default for OutputUi {
             rx: None,
             progress: None,
             result: None,
+            notes: Vec::new(),
         }
     }
 }
@@ -57,10 +61,11 @@ impl App {
         if sel.is_empty() { self.current().map(|i| vec![self.items[i].clone()]).unwrap_or_default() } else { sel }
     }
 
-    fn run_output(&mut self, ctx: &egui::Context, job: impl FnOnce(&crossbeam_channel::Sender<Msg>) -> (Result<PathBuf, String>, usize) + Send + 'static) {
+    pub(super) fn run_output(&mut self, ctx: &egui::Context, job: impl FnOnce(&crossbeam_channel::Sender<Msg>) -> (Result<PathBuf, String>, usize) + Send + 'static) {
         let (tx, rx) = unbounded();
         self.output.rx = Some(rx);
         self.output.result = None;
+        self.output.notes.clear();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let (r, n) = job(&tx);
@@ -91,11 +96,17 @@ impl App {
             while let Ok(m) = rx.try_recv() {
                 match m {
                     Msg::Progress(a, b) => self.output.progress = Some((a, b)),
+                    Msg::Note(s) => self.output.notes.push(s),
                     Msg::Done(r, n) => {
-                        self.output.result = Some(match r {
+                        let mut res = match r {
                             Ok(p) => (tf!("Fatto: {n} foto → {}", "Done: {n} photos → {}", p.display()), Some(p)),
                             Err(e) => (tf!("Errore: {e}", "Error: {e}"), None),
-                        });
+                        };
+                        for note in self.output.notes.drain(..) {
+                            res.0 = format!("{}; {note}", res.0);
+                        }
+                        self.status = res.0.clone();
+                        self.output.result = Some(res);
                         self.output.progress = None;
                         self.output.rx = None;
                         break;
@@ -113,46 +124,16 @@ impl App {
             Task::Sheet => "Contact sheet PDF",
             Task::Gallery => tx!("Galleria web", "Web gallery"),
         };
-        egui::Window::new(title).open(&mut open).default_width(460.0).show(ctx, |ui| {
+        let mut cancel = false;
+        egui::Window::new(title).open(&mut open).default_width(if task == Task::Export { 560.0 } else { 460.0 }).show(ctx, |ui| {
             ui.label(tf!("{n} foto", "{n} photos"));
-            let o = &mut self.prefs.export;
             match task {
                 Task::Export => {
-                    egui::Grid::new("export").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label(tx!("Formato", "Format"));
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut o.format, Format::Jpeg, "JPEG");
-                            ui.selectable_value(&mut o.format, Format::Png, "PNG");
-                            ui.selectable_value(&mut o.format, Format::Tiff, "TIFF");
-                        });
-                        ui.end_row();
-                        if o.format == Format::Jpeg {
-                            ui.label(tx!("Qualità", "Quality"));
-                            ui.add(egui::Slider::new(&mut o.quality, 50..=100));
-                            ui.end_row();
-                        }
-                        ui.label(tx!("Lato lungo (px)", "Long side (px)"));
-                        ui.add(egui::DragValue::new(&mut o.long_side).range(0..=20000)).on_hover_text(tx!("0 = dimensione originale", "0 = original size"));
-                        ui.end_row();
-                        ui.label(tx!("Nitidezza", "Sharpening"));
-                        ui.add(egui::Slider::new(&mut o.sharpen, 0.0..=1.5));
-                        ui.end_row();
-                        ui.label(tx!("Metadati", "Metadata"));
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut o.meta, MetaMode::All, tx!("Tutti", "All"));
-                            ui.selectable_value(&mut o.meta, MetaMode::Copyright, tx!("Solo copyright", "Copyright only"));
-                            ui.selectable_value(&mut o.meta, MetaMode::None, tx!("Nessuno", "None"));
-                        });
-                        ui.end_row();
-                        ui.label(tx!("Rinomina", "Rename"));
-                        ui.add(egui::TextEdit::singleline(&mut o.rename).hint_text(tx!("vuoto = nome originale", "empty = original name")));
-                        ui.end_row();
-                        ui.label(tx!("Filigrana", "Watermark"));
-                        ui.add(egui::TextEdit::singleline(&mut o.watermark).hint_text(tx!("es. © {creator}", "e.g. © {creator}")));
-                        ui.end_row();
-                        ui.label("RAW");
-                        ui.checkbox(&mut o.develop_raw, tx!("Sviluppa dal sensore (più lento, piena risoluzione)", "Develop from the sensor (slower, full resolution)"));
-                        ui.end_row();
+                    let templates = self.template_names();
+                    self.export_presets_row(ui);
+                    ui.separator();
+                    egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
+                        super::exportui::export_form(ui, &mut self.prefs.export, &templates);
                     });
                 }
                 Task::Sheet => {
@@ -181,7 +162,7 @@ impl App {
                     ui.label(RichText::new(tx!("Crea index.html con miniature, immagini da 2048 px e visore da tastiera.", "Creates index.html with thumbnails, 2048 px images and a keyboard viewer.")).small().color(theme::TEXT_DIM()));
                 }
             }
-            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM())).on_hover_text(tx!("Variabili per Rinomina, Filigrana e didascalie", "Variables for Rename, Watermark and captions"));
             ui.separator();
             if let Some((a, b)) = self.output.progress {
                 ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
@@ -195,40 +176,26 @@ impl App {
                 }
             }
             let label = match task {
-                Task::Export => tx!("Esporta in…", "Export to…"),
+                Task::Export => tx!("Avvia esportazione", "Start export"),
                 Task::Sheet => tx!("Crea PDF…", "Create PDF…"),
                 Task::Gallery => tx!("Crea galleria in…", "Create gallery in…"),
             };
-            if ui.add_enabled(self.output.rx.is_none() && n > 0, egui::Button::new(label).fill(theme::ACCENT())).clicked() {
-                start = true;
-            }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(self.output.rx.is_none() && n > 0, egui::Button::new(label).fill(theme::ACCENT())).clicked() {
+                    start = true;
+                }
+                if ui.button(tx!("Annulla", "Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
         });
         if start {
             let items = self.output_items();
             let total = items.len();
             match task {
                 Task::Export => {
-                    if let Some(dest) = rfd::FileDialog::new().pick_folder() {
-                        let o: ExportOptions = self.prefs.export.clone();
-                        let c = ctx.clone();
-                        self.run_output(ctx, move |tx| {
-                            let mut last = Err(tx!("nessuna foto", "no photo").to_string());
-                            let mut errors = Vec::new();
-                            for (i, it) in items.iter().enumerate() {
-                                let _ = tx.send(Msg::Progress(i, total));
-                                c.request_repaint();
-                                match output::export_item(it, i + 1, &dest, &o) {
-                                    Ok(p) => last = Ok(p),
-                                    Err(e) => errors.push(format!("{}: {e}", it.name)),
-                                }
-                            }
-                            let r = match errors.first() {
-                                Some(e) if last.is_err() => Err(e.clone()),
-                                _ => last.map(|_| dest.clone()),
-                            };
-                            (r, total - errors.len())
-                        });
-                    }
+                    let o = self.prefs.export.clone();
+                    self.start_export(ctx, items, o);
                 }
                 Task::Sheet => {
                     if let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name("provini.pdf").save_file() {
@@ -261,7 +228,7 @@ impl App {
         if let Some(p) = reveal {
             super::files::reveal_in_os(&p);
         }
-        if !open {
+        if !open || cancel {
             self.output.open = None;
         }
     }
