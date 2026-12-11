@@ -533,7 +533,15 @@ pub fn extract_archive(path: &Path) -> Result<(PathBuf, usize), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut zip = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    // Limits against "zip bombs": a few kilobytes that expand to the whole disk.
+    const MAX_ENTRIES: usize = 10_000;
+    const MAX_ENTRY: u64 = 1 << 30;
+    const MAX_TOTAL: u64 = 8 << 30;
+    if zip.len() > MAX_ENTRIES {
+        return Err(tf!("archivio con troppi file ({})", "archive with too many files ({})", zip.len()));
+    }
     let mut n = 0;
+    let mut total = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if entry.is_dir() {
@@ -546,7 +554,14 @@ pub fn extract_archive(path: &Path) -> Result<(PathBuf, usize), String> {
         }
         let out = dir.join(format!("{:04}_{name}", i));
         let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut w).map_err(|e| e.to_string())?;
+        // Read one byte more than allowed to tell "exactly at the limit" from "over it".
+        let copied = std::io::copy(&mut std::io::Read::take(&mut entry, MAX_ENTRY + 1), &mut w).map_err(|e| e.to_string())?;
+        total += copied;
+        if copied > MAX_ENTRY || total > MAX_TOTAL {
+            drop(w);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(tx!("archivio troppo grande una volta estratto", "archive too large once extracted").into());
+        }
         n += 1;
     }
     std::fs::write(&done, b"").map_err(|e| e.to_string())?;

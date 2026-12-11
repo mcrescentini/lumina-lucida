@@ -1,0 +1,77 @@
+# Changelog
+
+All notable changes to Lucida are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). The version number lives in `app/Cargo.toml`.
+
+## [Unreleased]
+
+## [0.1.0] – 2026-12-11
+
+First public release.
+
+### Viewing
+- Thumbnail grid (thumbnails, details or list), viewer with zoom up to 100%, filmstrip, full screen,
+  slideshow and shooting-data overlay.
+- Compare 2–4 photos with synchronised zoom, 100% loupe, clipping and focus-peaking overlays,
+  histogram.
+- Colours converted to the monitor's ICC profile; pure-Rust colour management.
+
+### Formats
+- Embedded previews of Sony, Fujifilm, Canon, Nikon, Olympus/OM, Panasonic, DNG and more, with
+  automatic RAW development when the preview is small.
+- iPhone HEIC/HEIF with a pure-Rust decoder: HEIF rotations, Display P3 → sRGB, embedded
+  thumbnails, EXIF/GPS and XMP.
+- JPEG, JPEG XL, PNG, TIFF, WebP and animated GIF, PSD/PSB, PDF (first page), SVG, EXR, FITS, DDS,
+  MPO/JPS 3D photos, ZIP/CBZ archives, video poster frames.
+
+### Culling and metadata
+- Stars, reject, colour labels and a Photo Mechanic compatible tag, with undo/redo.
+- Full IPTC editor, also across photos with differing values; templates with variables, code
+  replacements, hierarchical keywords and a keyword library importable from Lightroom.
+- Standard XMP in RAW sidecars (Lightroom adjustments kept) and in JPEGs, IPTC-IIM kept in sync;
+  atomic writes that never touch image data.
+
+### Files, search and places
+- Card import with renaming, dated folders and backup; copy/move of RAW+JPEG+XMP groups,
+  one-key Sort Manager, collections.
+- Batch Rename: text, date and time, sequence number or letter, metadata, folder name and string
+  substitution parts, presets, original name preserved in `xmpMM:PreservedFileName`,
+  Windows/macOS/Unix name compatibility, preview with conflicts, undo.
+- Search index, saved searches, duplicates, similar shots and bursts.
+- OpenStreetMap map, geotagging by click or GPX track, capture time correction, place names from GPS.
+
+### Interface
+- Standard menu bar (native on macOS) and context menus on photos, folders, fields and keywords;
+  Control-click opens them on macOS.
+- Tabbed panels movable between four groups, workspaces (Browse, Viewer, Captioning, Tagging,
+  Culling, Places, Contact sheet), path bar with back/forward and place icons.
+- Faceted Filter panel with counts: kind, rating, label, keywords, dates, camera, lens, ISO, focal
+  length, aperture, shutter speed.
+- Command palette, custom shortcuts, Rhai scripts, command-line remote control, hot folder.
+- Italian and English throughout, including error messages and the command line; dark and light
+  themes; portable mode.
+
+### Output
+- Export: presets (built-in "HEIC → JPEG"), original location or a folder, subfolder, name
+  conflicts (unique, overwrite, skip), JPEG quality 0–12, PNG, TIFF, resizing by scale, fit, long or
+  short side, width or height in px, cm or inches with PPI, resampling method, location removal,
+  metadata template and extra keywords.
+- Quick export in the background by dropping photos on a preset, with progress and stop.
+- `lucida convert --to jpg|png|tif` from the command line.
+- PDF contact sheets, printing, web galleries.
+
+### Security and robustness
+- Images larger than 500 megapixels are refused from their header, before any memory is allocated;
+  ZIP archives are limited to 10,000 files and 8 GB once extracted.
+- A crash in a decoder marks the photo as unreadable instead of closing the app.
+- Light fuzzing test (`fuzz_smoke`): random corruptions of sample files through every parser.
+
+### Packaging and licence
+- Packages for macOS (app and DMG), Windows (ZIP and MSI) and Linux (tar.gz, deb, rpm, AppImage,
+  Flatpak); release workflow on `v*` tags.
+- Lucida is free software under the GNU GPL version 3 or later. The libraries in `crates/` keep
+  MIT OR Apache-2.0. Made by [Rootlabs](https://rootlabs.it/).
+
+[Unreleased]: https://github.com/OWNER/lucida/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/OWNER/lucida/releases/tag/v0.1.0

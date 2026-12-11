@@ -1039,3 +1039,206 @@ fn export_bridge_options() {
     let j = catalog::scan(jpg_dir.path()).unwrap().items.remove(0);
     assert!(output::export_one(&j, 1, jpg_dir.path(), &same).is_err());
 }
+
+// ----- Light fuzzing ---------------------------------------------------------------------------
+
+/// xorshift64*: deterministic, so a failing case can be replayed from its seed.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// One random corruption: flipped bytes, a truncation, an extreme 32-bit value (sizes, offsets,
+/// counts), a duplicated or deleted run of bytes.
+fn mutate(src: &[u8], rng: &mut Rng) -> Vec<u8> {
+    let mut b = src.to_vec();
+    if b.is_empty() {
+        return b;
+    }
+    for _ in 0..1 + rng.below(4) {
+        let at = rng.below(b.len());
+        match rng.below(6) {
+            0 => {
+                for _ in 0..1 + rng.below(16) {
+                    let i = rng.below(b.len());
+                    b[i] = rng.next() as u8;
+                }
+            }
+            1 => b.truncate(at.max(1)),
+            2 => {
+                let v: [u8; 4] = [[0xFF; 4], [0; 4], [0x7F, 0xFF, 0xFF, 0xFF], [0xFF, 0xFF, 0xFF, 0x7F], [0x80, 0, 0, 0]][rng.below(5)];
+                let end = (at + 4).min(b.len());
+                b[at..end].copy_from_slice(&v[..end - at]);
+            }
+            3 => {
+                let len = rng.below(64.min(b.len() - at)) + 1;
+                let run = b[at..(at + len).min(b.len())].to_vec();
+                let to = rng.below(b.len());
+                b.splice(to..to, run);
+            }
+            4 => {
+                let len = rng.below(64.min(b.len() - at)) + 1;
+                b.drain(at..(at + len).min(b.len()));
+                if b.is_empty() {
+                    b.push(0);
+                }
+            }
+            _ => {
+                // Bit flip in the first kilobyte, where headers live.
+                let i = rng.below(b.len().min(1024));
+                b[i] ^= 1 << rng.below(8);
+            }
+        }
+    }
+    b
+}
+
+/// Every parser that reads file content, on one (possibly broken) file.
+fn parse_everything(path: &Path, bytes: &[u8]) {
+    let _ = decode::full(path);
+    let _ = decode::thumb(path);
+    let _ = decode::quick_thumb(path);
+    let _ = decode::exif_summary(bytes, path);
+    let _ = crate::jpegmeta::segments(bytes);
+    let _ = crate::jpegmeta::read_xmp(bytes);
+    let _ = crate::jpegmeta::patch_exif_orientation(bytes, 1);
+    let _ = crate::jpegmeta::patch_exif_resolution(bytes, 300);
+    let _ = crate::jpegmeta::strip_exif_gps(bytes);
+    let _ = crate::jpegmeta::replace_xmp(bytes, &crate::xmp::wrap_packet(&crate::xmp::empty_xmpmeta(), 0));
+    let _ = crate::iim::read_jpeg(bytes).map(|b| crate::iim::fields(&b));
+    let _ = crate::iim::read_irb(bytes);
+    let _ = lucida_raw::embedded_previews(bytes);
+    let _ = lucida_raw::orientation(bytes);
+    if decode::is_heif(path) {
+        let _ = decode::heif_thumbnail(bytes);
+        let _ = decode::heif_exif(bytes);
+        let _ = decode::heif_xmp(bytes);
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        let _ = crate::meta::parse_xmp(text);
+        let _ = crate::geo::from_xmp(text);
+        let _ = crate::geo::parse_gpx(text);
+        let _ = crate::xmp::get(text, crate::xmp::RATING);
+        let _ = crate::iptc::apply_edits(text.to_string(), &[crate::iptc::Edit { field: "title".into(), mode: crate::iptc::Mode::Replace, text: "x".into() }]);
+    }
+}
+
+/// Seeds made by the test itself (always available, also in CI).
+fn fuzz_seeds(dir: &Path) -> Vec<std::path::PathBuf> {
+    let img = image::RgbImage::from_fn(48, 32, |x, y| image::Rgb([(x * 5) as u8, (y * 7) as u8, 90]));
+    let mut seeds = Vec::new();
+    for ext in ["png", "tif", "gif", "bmp", "webp"] {
+        let p = dir.join(format!("seed.{ext}"));
+        img.save(&p).unwrap();
+        seeds.push(p);
+    }
+    // A JPEG written by Lucida's own exporter: EXIF-less but with XMP and IPTC-IIM segments.
+    let jpg = dir.join("seed.jpg");
+    img.save(&jpg).unwrap();
+    let item = catalog::scan(dir).unwrap().items.into_iter().find(|i| i.name == "seed.jpg").unwrap();
+    crate::writer::write_with(&jpg, &|x| crate::iptc::apply_edits(x, &[crate::iptc::Edit { field: "title".into(), mode: crate::iptc::Mode::Replace, text: "Fuzz".into() }])).unwrap();
+    drop(item);
+    seeds.push(jpg);
+    let xmp = dir.join("seed.xmp");
+    std::fs::write(&xmp, crate::xmp::wrap_packet(&crate::iptc::apply_edits(crate::xmp::empty_xmpmeta(), &[crate::iptc::Edit { field: "keywords".into(), mode: crate::iptc::Mode::Replace, text: "a, Luoghi|Italia|Roma".into() }]).unwrap(), 0)).unwrap();
+    seeds.push(xmp);
+    let gpx = dir.join("seed.gpx");
+    std::fs::write(&gpx, r#"<?xml version="1.0"?><gpx><trk><trkseg><trkpt lat="43.7" lon="11.2"><time>2026-10-10T10:00:00Z</time></trkpt><trkpt lat="43.8" lon="11.3"><time>2026-10-10T10:05:00Z</time></trkpt></trkseg></trk></gpx>"#).unwrap();
+    seeds.push(gpx);
+    seeds
+}
+
+/// Light fuzzing: random corruptions of sample files through every parser. A case fails if it
+/// panics or takes longer than the time limit (hang); failing inputs are saved for replay.
+/// `LUCIDA_FUZZ=<cases per seed>` runs longer and adds the demo RAWs ($LUCIDA_DEMO) and the local
+/// HEIC files (copies only; nothing is written next to the originals).
+#[test]
+fn fuzz_smoke() {
+    let deep: Option<usize> = std::env::var("LUCIDA_FUZZ").ok().and_then(|v| v.parse().ok());
+    let per_seed = deep.unwrap_or(150);
+    let dir = tempfile::tempdir().unwrap();
+    let mut seeds = fuzz_seeds(dir.path());
+    if deep.is_some() {
+        let mut extra: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(demo) = std::env::var("LUCIDA_DEMO") {
+            extra.extend(std::fs::read_dir(demo).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| catalog::is_raw(p)).take(3));
+        }
+        let heic = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+        extra.extend(std::fs::read_dir(heic).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| decode::is_heif(p)).take(2));
+        for p in extra {
+            let to = dir.path().join(format!("real-{}", p.file_name().unwrap().to_string_lossy()));
+            std::fs::copy(&p, &to).unwrap();
+            seeds.push(to);
+        }
+    }
+    let limit = std::time::Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 20 });
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/fuzz-failures");
+    let mut failures = Vec::new();
+    let mut cases = 0;
+    let started = std::time::Instant::now();
+    for (s, seed) in seeds.iter().enumerate() {
+        let src = std::fs::read(seed).unwrap();
+        let ext = catalog::ext_of(seed);
+        // The intact seed must really decode, or the corrupted copies would test nothing.
+        if !matches!(ext.as_str(), "xmp" | "gpx") {
+            let f = decode::full(seed).unwrap_or_else(|e| panic!("seed {}: {e}", seed.display()));
+            assert!(f.size[0] > 0, "seed {}", seed.display());
+        }
+        // Clean seed first: must parse without trouble.
+        for k in 0..=per_seed {
+            let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ ((s as u64) << 32) ^ k as u64);
+            let bytes = if k == 0 { src.clone() } else { mutate(&src, &mut rng) };
+            let path = dir.path().join(format!("case-{s}-{k}.{ext}"));
+            std::fs::write(&path, &bytes).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (p2, b2) = (path.clone(), bytes.clone());
+            std::thread::spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_everything(&p2, &b2)));
+                let _ = tx.send(r.err().map(|e| e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()));
+            });
+            let problem = match rx.recv_timeout(limit) {
+                Ok(None) => None,
+                Ok(Some(msg)) => Some(format!("panic: {msg}")),
+                Err(_) => Some(format!("no answer after {} s (hang)", limit.as_secs())),
+            };
+            cases += 1;
+            if let Some(p) = problem {
+                std::fs::create_dir_all(&out).unwrap();
+                let keep = out.join(format!("case-{s}-{k}.{ext}"));
+                std::fs::write(&keep, &bytes).unwrap();
+                failures.push(format!("{} ← {}: {p}", keep.display(), seed.file_name().unwrap().to_string_lossy()));
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    println!("fuzz: {cases} cases on {} seeds in {:.1} s", seeds.len(), started.elapsed().as_secs_f32());
+    assert!(failures.is_empty(), "{} failing inputs:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A tiny JPEG whose header claims 40000×40000 (1.6 gigapixels) is refused from the header, at
+/// once and without allocating the pixels; normal sizes still pass.
+#[test]
+fn oversized_images_are_refused() {
+    assert!(decode::check_size(20_000, 20_000).is_ok());
+    assert!(decode::check_size(40_000, 40_000).is_err());
+    assert!(decode::check_size(u64::MAX, 2).is_err());
+    assert!(decode::check_size(0, 10).is_err());
+    let mut buf = Vec::new();
+    jpeg_encoder::Encoder::new(&mut buf, 80).encode(&[128u8; 8 * 8 * 3], 8, 8, jpeg_encoder::ColorType::Rgb).unwrap();
+    // SOF0: FF C0, length (2), precision (1), height (2), width (2).
+    let sof = buf.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    buf[sof + 5..sof + 7].copy_from_slice(&40_000u16.to_be_bytes());
+    buf[sof + 7..sof + 9].copy_from_slice(&40_000u16.to_be_bytes());
+    let t = std::time::Instant::now();
+    let Err(err) = decode::decode_jpeg(&buf) else { panic!("1.6 GP JPEG accepted") };
+    assert!(err.contains("40000"), "{err}");
+    assert!(t.elapsed().as_millis() < 500, "refused from the header, not after decoding");
+}

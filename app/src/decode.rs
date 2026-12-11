@@ -20,6 +20,24 @@ pub const SCREEN_PX: u32 = 3072;
 /// GPU texture limit we stay under for the full-resolution level.
 pub const MAX_TEXTURE_PX: u32 = 8192;
 
+/// Largest image Lucida decodes (500 megapixels, above any camera; a 400 MP multi-shot fits).
+/// Checked from the header before any pixel buffer is allocated, so a damaged or crafted file
+/// cannot make the app ask for gigabytes of memory.
+pub const MAX_PIXELS: u64 = 500_000_000;
+/// Largest single buffer a decoder may allocate (500 MP × 4 channels × 2 bytes).
+const MAX_ALLOC: u64 = 4 << 30;
+
+/// Refuses images above [`MAX_PIXELS`] (or with a zero side).
+pub fn check_size(w: u64, h: u64) -> Result<(), String> {
+    if w == 0 || h == 0 {
+        return Err(tx!("immagine senza dimensioni", "image has no size").into());
+    }
+    match w.checked_mul(h) {
+        Some(n) if n <= MAX_PIXELS => Ok(()),
+        _ => Err(tf!("immagine troppo grande ({w}×{h}, oltre {} megapixel)", "image too large ({w}×{h}, over {} megapixels)", MAX_PIXELS / 1_000_000)),
+    }
+}
+
 pub struct Rgb {
     pub w: usize,
     pub h: usize,
@@ -127,6 +145,10 @@ pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
         .set_max_width(65535)
         .set_max_height(65535);
     let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(b), opts);
+    d.decode_headers().map_err(|e| format!("JPEG: {e:?}"))?;
+    if let Some(i) = d.info() {
+        check_size(u64::from(i.width), u64::from(i.height))?;
+    }
     let px = d.decode().map_err(|e| format!("JPEG: {e:?}"))?;
     let info = d.info().ok_or("JPEG: no header")?;
     let (w, h) = (usize::from(info.width), usize::from(info.height));
@@ -169,7 +191,7 @@ fn heif_rgb(img: heic_rs::Image) -> Result<Rgb, String> {
 /// properties (already applied, so the orientation returned is always 1; the EXIF tag is only
 /// informative in HEIF), colours converted from Display P3 / Rec. 2020 to sRGB.
 pub fn decode_heif(b: &[u8]) -> Result<Rgb, String> {
-    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true);
+    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true).with_max_pixels(Some(MAX_PIXELS));
     let img = std::panic::catch_unwind(|| heic_rs::decode(b, &opts)).map_err(|_| tx!("HEIC: errore interno del decoder", "HEIC: internal decoder error").to_string())?.map_err(|e| format!("HEIC: {e}"))?;
     let mut rgb = heif_rgb(img)?;
     if let Some(p) = heif_profile(b) {
@@ -180,7 +202,7 @@ pub fn decode_heif(b: &[u8]) -> Result<Rgb, String> {
 
 /// The small thumbnail iPhones and cameras store inside a HEIC (about 320 px), in a few ms.
 pub fn heif_thumbnail(b: &[u8]) -> Option<Rgb> {
-    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true);
+    let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true).with_max_pixels(Some(MAX_PIXELS));
     let img = std::panic::catch_unwind(|| heic_rs::decode_thumbnail(b, &opts)).ok()?.ok()??;
     let mut rgb = heif_rgb(img).ok()?;
     if let Some(p) = heif_profile(b) {
@@ -211,10 +233,8 @@ fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
     let psd = lucida_psd::file::PsdFile::from_bytes(b).map_err(|e| format!("PSD: {e}"))?;
     let h = &psd.header;
     let (w, ht) = (h.width as usize, h.height as usize);
+    check_size(w as u64, ht as u64)?;
     let n = w * ht;
-    if n == 0 {
-        return Err("PSD vuoto".into());
-    }
     let planes = psd.decode_merged().map_err(|e| format!("PSD: {e}"))?;
     let bps = usize::from(h.depth / 8).max(1);
     if h.depth == 1 {
@@ -356,6 +376,7 @@ fn decode_svg(b: &[u8], long: u32) -> Result<Rgb, String> {
 /// JPEG XL with jxl-oxide (pure Rust, already used for DNG 1.7).
 fn decode_jxl(b: &[u8]) -> Result<Rgb, String> {
     let img = jxl_oxide::JxlImage::builder().read(std::io::Cursor::new(b)).map_err(|e| format!("JPEG XL: {e}"))?;
+    check_size(u64::from(img.width()), u64::from(img.height()))?;
     let render = img.render_frame(0).map_err(|e| format!("JPEG XL: {e}"))?;
     let mut stream = render.stream_no_alpha();
     let (w, h, c) = (stream.width() as usize, stream.height() as usize, stream.channels() as usize);
@@ -420,7 +441,8 @@ fn decode_pdf(b: &[u8], long: u32) -> Result<Rgb, String> {
 /// Formats beyond JPEG/RAW through PhotoSplice's codecs (HEIC, EXR, FITS, DDS, DPX…), with the
 /// `image` crate as fallback. Alpha is composited over mid grey; embedded ICC profiles are honoured.
 fn decode_other(b: &[u8]) -> Result<Rgb, String> {
-    match lucida_codecs::decode(b) {
+    let limits = lucida_codecs::Limits { max_pixels: MAX_PIXELS, max_alloc: MAX_ALLOC, ..Default::default() };
+    match lucida_codecs::decode_with(b, &lucida_codecs::DecodeOptions { limits, ..Default::default() }) {
         Ok(img) => {
             let (w, h) = (img.width() as usize, img.height() as usize);
             let rgba = img.to_rgba8();
@@ -438,7 +460,14 @@ fn decode_other(b: &[u8]) -> Result<Rgb, String> {
             Ok(rgb)
         }
         Err(_) => {
-            let img = image::load_from_memory(b).map_err(|e| e.to_string())?.to_rgb8();
+            let reader = || image::ImageReader::new(Cursor::new(b)).with_guessed_format().map_err(|e| e.to_string());
+            let (w, h) = reader()?.into_dimensions().map_err(|e| e.to_string())?;
+            check_size(u64::from(w), u64::from(h))?;
+            let mut r = reader()?;
+            let mut lim = image::Limits::default();
+            lim.max_alloc = Some(MAX_ALLOC);
+            r.limits(lim);
+            let img = r.decode().map_err(|e| e.to_string())?.to_rgb8();
             let (w, h) = (img.width() as usize, img.height() as usize);
             Ok(Rgb { w, h, px: img.into_raw() })
         }
@@ -685,6 +714,7 @@ pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), String> {
     let opts = lucida_raw::DevelopOptions {
         demosaic: if want <= THUMB_PX { lucida_raw::Demosaic::Bilinear } else { lucida_raw::Demosaic::Mhc },
         orient: true,
+        limits: lucida_raw::Limits { max_pixels: MAX_PIXELS, max_alloc: MAX_ALLOC, ..Default::default() },
         ..Default::default()
     };
     let d = lucida_raw::develop(bytes, &opts).map_err(|e| format!("sviluppo RAW: {e:?}"))?;
