@@ -10,6 +10,7 @@ mod index;
 mod fileops;
 mod geo;
 mod ingest;
+mod iim;
 mod iptc;
 mod jpegmeta;
 mod loader;

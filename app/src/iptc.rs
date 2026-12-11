@@ -240,7 +240,22 @@ pub fn read_all(item: &Item) -> BTreeMap<&'static str, Value> {
             out.insert(f.id, v);
         }
     }
+    // Older JPEGs carry IPTC-IIM only: use it for fields the XMP does not have.
+    if let Some(j) = &item.jpeg
+        && let Some(iim) = jpeg_head(j).and_then(|b| crate::iim::read_jpeg(&b))
+    {
+        for (id, v) in crate::iim::fields(&iim) {
+            out.entry(id).or_insert(v);
+        }
+    }
     out
+}
+
+fn jpeg_head(p: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(p).ok()?.take(1 << 20).read_to_end(&mut buf).ok()?;
+    Some(buf)
 }
 
 fn embedded_xmp(p: &Path) -> Option<String> {

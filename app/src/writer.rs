@@ -204,6 +204,9 @@ pub fn write_with(path: &Path, apply: &dyn Fn(String) -> Result<String, String>)
         let current = jpegmeta::read_xmp(&bytes).map(str::to_string).unwrap_or_else(xmp::empty_xmpmeta);
         let edited = apply(current)?;
         let out = jpegmeta::replace_xmp(&bytes, &xmp::wrap_packet(&edited, 2048))?;
+        // IPTC-IIM kept in sync with the XMP for older readers (MWG guidelines, Photo Mechanic).
+        let iim = crate::iim::build(|id| crate::iptc::field(id).and_then(|f| xmp::get(&edited, f.prop)));
+        let out = crate::iim::replace_in_jpeg(&out, iim.as_deref())?;
         atomic_write(path, &out)
     } else {
         Err(format!("scrittura in {} non ancora supportata", ext.to_uppercase()))

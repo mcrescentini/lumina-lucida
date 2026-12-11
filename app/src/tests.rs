@@ -342,3 +342,77 @@ fn renders_first_pdf_page() {
     let t = decode::thumb(&dir.path().join("sheet.pdf")).unwrap();
     assert_eq!(t.image.size[1], 384);
 }
+
+/// Interoperability on the user's own files (copies in a temp dir; skipped without `rawwe/`).
+#[test]
+fn user_adobe_sidecar_round_trip() {
+    use crate::writer::{Change, write_target};
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    if !src.join("MCF43730.xmp").exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for f in ["MCF43730.RAF", "MCF43730.JPG", "MCF43730.xmp"] {
+        std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
+    }
+    let item = catalog::scan(dir.path()).unwrap().items.remove(0);
+    let before = std::fs::read_to_string(dir.path().join("MCF43730.xmp")).unwrap();
+    // What Adobe wrote is read as Adobe meant it.
+    let m = meta::read_item(&item);
+    assert_eq!((m.rating, m.label), (0, Some(meta::Label::Red)));
+    assert_eq!(crate::iptc::read_all(&item).get("title"), Some(&crate::xmp::Value::LangAlt("TEST DI METADATI".into())));
+    // A rating from Lucida keeps every Camera Raw setting byte for byte.
+    write_target(&dir.path().join("MCF43730.xmp"), &Change { rating: Some(4), label: Some(Some(meta::Label::Green)), ..Default::default() }).unwrap();
+    let after = std::fs::read_to_string(dir.path().join("MCF43730.xmp")).unwrap();
+    let crs = |s: &str| s.lines().filter(|l| l.contains("crs:")).map(str::trim).map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(crs(&before), crs(&after), "Camera Raw settings untouched");
+    assert_eq!(crs(&before).len(), crs(&after).len());
+    assert!(after.contains(r#"xmp:Rating="4""#) && after.contains(r#"xmp:Label="Green""#));
+    roxmltree::Document::parse(crate::meta::find_xmp(after.as_bytes()).unwrap()).unwrap();
+    // Only the two attributes changed.
+    let diff = before.lines().zip(after.lines()).filter(|(a, b)| a != b).count();
+    assert_eq!(diff, 2, "minimal change");
+}
+
+#[test]
+fn jpeg_gets_iim_in_sync_and_old_iim_is_read() {
+    use crate::iptc::{Edit, Mode};
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("a.jpg");
+    write_jpeg(&p, 64, 48);
+    crate::writer::write_with(&p, &|x| crate::iptc::apply_edits(x, &[
+        Edit { field: "title".into(), mode: Mode::Replace, text: "Concerto".into() },
+        Edit { field: "keywords".into(), mode: Mode::Replace, text: "musica, live".into() },
+    ])).unwrap();
+    let iim = crate::iim::read_jpeg(&std::fs::read(&p).unwrap()).expect("IIM written");
+    let f = crate::iim::fields(&iim);
+    assert!(f.iter().any(|(id, v)| *id == "keywords" && *v == crate::xmp::Value::Bag(vec!["musica".into(), "live".into()])));
+    // Clearing the title in XMP clears it in IIM too.
+    crate::writer::write_with(&p, &|x| crate::iptc::apply_edits(x, &[Edit { field: "title".into(), mode: Mode::Clear, text: String::new() }])).unwrap();
+    let f = crate::iim::fields(&crate::iim::read_jpeg(&std::fs::read(&p).unwrap()).unwrap());
+    assert!(!f.iter().any(|(id, _)| *id == "title"));
+    // A JPEG with IIM only (no XMP) shows its fields.
+    let old = dir.path().join("old.jpg");
+    write_jpeg(&old, 32, 32);
+    let iim = crate::iim::build(|id| (id == "city").then(|| crate::xmp::Value::Text("Napoli".into()))).unwrap();
+    std::fs::write(&old, crate::iim::replace_in_jpeg(&std::fs::read(&old).unwrap(), Some(&iim)).unwrap()).unwrap();
+    let item = catalog::scan(dir.path()).unwrap().items.into_iter().find(|i| i.name == "old.jpg").unwrap();
+    assert_eq!(crate::iptc::read_all(&item).get("city"), Some(&crate::xmp::Value::Text("Napoli".into())));
+    assert!(decode::full(&p).is_ok(), "the JPEG still decodes");
+}
+
+/// Writes a tagged JPEG to $LUCIDA_KEEP_IIM for checking with other readers.
+#[test]
+fn keep_iim_sample() {
+    let Ok(out) = std::env::var("LUCIDA_KEEP_IIM") else { return };
+    use crate::iptc::{Edit, Mode};
+    let p = Path::new(&out).join("iimcheck.jpg");
+    write_jpeg(&p, 200, 150);
+    crate::writer::write_with(&p, &|x| crate::iptc::apply_edits(x, &[
+        Edit { field: "title".into(), mode: Mode::Replace, text: "Concerto in piazza".into() },
+        Edit { field: "description".into(), mode: Mode::Replace, text: "Didascalia di prova àèìòù".into() },
+        Edit { field: "keywords".into(), mode: Mode::Replace, text: "musica, live, Roma".into() },
+        Edit { field: "creator".into(), mode: Mode::Replace, text: "Matteo Crescentini".into() },
+        Edit { field: "city".into(), mode: Mode::Replace, text: "Roma".into() },
+    ])).unwrap();
+}
