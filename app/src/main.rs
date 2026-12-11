@@ -23,6 +23,7 @@ mod output;
 mod paint;
 mod paths;
 mod remote;
+mod rename;
 mod script;
 mod similar;
 mod theme;

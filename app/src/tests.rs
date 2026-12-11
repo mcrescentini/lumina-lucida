@@ -878,7 +878,7 @@ fn layout_screenshots() {
         std::env::set_var("LUCIDA_NO_REMOTE", "1");
     }
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 940.0)).with_pixels_per_point(1.0).wgpu().build_eframe(|cc| crate::app::App::new(cc, Some(demo.clone())));
-    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"])];
+    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"]), ("rename", &["workspace 0", "select.all", "rename"])];
     for (name, acts) in shots {
         for a in *acts {
             h.state_mut().act(a);
@@ -922,4 +922,55 @@ fn facets_narrow_the_view() {
     assert!(five >= 1 && five < all);
     h.state_mut().run_action("facet.clear", &ctx).unwrap();
     assert_eq!(h.state_mut().run_action("list", &ctx).unwrap().lines().count(), all);
+}
+
+/// Batch rename end to end on fresh files: Bridge-style parts, RAW+XMP pairs kept together,
+/// original name preserved in XMP, extension case, copy mode, undo.
+#[test]
+fn batch_rename_end_to_end() {
+    use crate::rename::{Case, DateSource, DestMode, Facts, Spec, Token};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for n in 1..=3 {
+        image::RgbImage::from_pixel(32, 24, image::Rgb([n * 40, 90, 160])).save(d.join(format!("IMG_{n:04}.JPG"))).unwrap();
+    }
+    let items = catalog::scan(d).unwrap().items;
+    assert_eq!(items.len(), 3);
+    let spec = Spec {
+        tokens: vec![Token::Text("Roma_".into()), Token::Date { source: DateSource::Today, format: "%Y".into() }, Token::Text("_".into()), Token::Seq { start: 7, digits: 3 }],
+        preserve: true,
+        ext_case: Case::Lower,
+        ..Spec::default()
+    };
+    let facts: Vec<Facts> = items.iter().map(Facts::read).collect();
+    let plan = crate::rename::plan(&spec, &items, &facts);
+    assert!(plan[0].to.starts_with("Roma_") && plan[0].to.ends_with("_007.jpg"), "{}", plan[0].to);
+    assert!(plan.iter().all(|p| !p.conflict));
+    let mut all = crate::fileops::Done::default();
+    for (n, (it, f)) in items.iter().zip(&facts).enumerate() {
+        let done = crate::fileops::transfer_cased(it, &spec.dest_dir(it), false, Some(&spec.stem(it, n, f)), spec.ext_case).unwrap();
+        crate::rename::write_preserved(&done, &it.name);
+        all.extend(done);
+    }
+    let after = catalog::scan(d).unwrap().items;
+    let names: Vec<&str> = after.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names.len(), 3);
+    assert!(names.iter().all(|n| n.starts_with("Roma_") && n.ends_with(".jpg")), "{names:?}");
+    // The original name sits in the renamed JPEG's XMP.
+    let first = after.iter().find(|i| i.name.ends_with("_007.jpg")).unwrap();
+    assert_eq!(crate::iptc::read_prop(first, crate::rename::PRESERVED).as_deref(), Some("IMG_0001.JPG"));
+    // The "preserved filename" part brings it back.
+    let back = Spec { tokens: vec![Token::PreservedName], ..Spec::default() };
+    assert_eq!(back.stem(first, 0, &Facts::read(first)), "IMG_0001");
+    // Copy mode leaves the originals.
+    let out = tempfile::tempdir().unwrap();
+    let copy = Spec { dest: DestMode::Copy, folder: Some(out.path().to_path_buf()), tokens: vec![Token::CurrentName(Case::Upper)], ..Spec::default() };
+    let f = Facts::read(first);
+    crate::fileops::transfer_cased(first, &copy.dest_dir(first), true, Some(&copy.stem(first, 0, &f)), copy.ext_case).unwrap();
+    assert_eq!(catalog::scan(out.path()).unwrap().items.len(), 1);
+    assert_eq!(catalog::scan(d).unwrap().items.len(), 3);
+    // Undo restores the original names.
+    assert!(crate::fileops::undo(&all).is_empty());
+    let restored: Vec<String> = catalog::scan(d).unwrap().items.into_iter().map(|i| i.name).collect();
+    assert_eq!(restored, ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.JPG"]);
 }

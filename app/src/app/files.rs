@@ -28,9 +28,6 @@ pub struct Editor {
 
 #[derive(Default)]
 pub struct FilesUi {
-    pub rename_open: bool,
-    rename_tpl: String,
-    rename_preview: Vec<(String, String)>,
     pub ingest_open: bool,
     sources: Vec<(PathBuf, bool)>,
     dest: String,
@@ -92,7 +89,7 @@ fn launch(program: &str, args: &str, files: &[PathBuf]) -> std::io::Result<std::
 }
 
 impl App {
-    fn target_items(&self) -> Vec<Item> {
+    pub(super) fn target_items(&self) -> Vec<Item> {
         self.edit_targets().into_iter().map(|i| self.items[i].clone()).collect()
     }
 
@@ -323,81 +320,6 @@ impl App {
         }
         if !open {
             self.files.new_folder_open = false;
-        }
-    }
-
-    fn rename_window(&mut self, ctx: &egui::Context) {
-        if !self.files.rename_open {
-            return;
-        }
-        if self.files.rename_tpl.is_empty() {
-            self.files.rename_tpl = "{date:%Y%m%d}_{seq:4}".into();
-        }
-        let mut open = true;
-        let mut apply = false;
-        let items = self.target_items();
-        egui::Window::new(tx!("Rinomina", "Rename")).open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.label(tf!("{} foto (RAW, JPEG e XMP di ogni foto vengono rinominati insieme)", "{} photos (RAW, JPEG and XMP of each photo are renamed together)", items.len()));
-            let changed = ui.add(egui::TextEdit::singleline(&mut self.files.rename_tpl).desired_width(f32::INFINITY)).changed();
-            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
-            if changed || self.files.rename_preview.is_empty() {
-                self.files.rename_preview = items
-                    .iter()
-                    .take(12)
-                    .enumerate()
-                    .map(|(n, it)| (it.name.clone(), format!("{}.{}", ingest::sanitize(&vars::expand(&self.files.rename_tpl, &vars::Context::for_item(it, n + 1))), catalog::ext_of(it.display()))))
-                    .collect();
-            }
-            ui.separator();
-            egui::Grid::new("rename-preview").num_columns(2).show(ui, |ui| {
-                for (a, b) in &self.files.rename_preview {
-                    ui.label(RichText::new(a).color(theme::TEXT_DIM()));
-                    ui.label(b);
-                    ui.end_row();
-                }
-            });
-            if items.len() > 12 {
-                ui.label(RichText::new(tf!("… e altre {}", "… and {} more", items.len() - 12)).color(theme::TEXT_DIM()));
-            }
-            ui.separator();
-            if ui.add(egui::Button::new(tx!("Rinomina", "Rename")).fill(theme::ACCENT())).clicked() {
-                apply = true;
-            }
-        });
-        if apply {
-            let mut all = fileops::Done::default();
-            let mut first = None;
-            let mut errors = Vec::new();
-            for (n, it) in items.iter().enumerate() {
-                let stem = ingest::sanitize(&vars::expand(&self.files.rename_tpl, &vars::Context::for_item(it, n + 1)));
-                if stem.is_empty() {
-                    continue;
-                }
-                match fileops::transfer(it, &it.dir, false, Some(&stem)) {
-                    Ok(d) => {
-                        if first.is_none() {
-                            first = d.moved.iter().map(|(_, to)| to.clone()).find(|p| catalog::ext_of(p) != "xmp");
-                        }
-                        all.extend(d);
-                    }
-                    Err(e) => errors.push(e),
-                }
-            }
-            self.status = match errors.first() {
-                Some(e) => tf!("{} errori: {e}", "{} errors: {e}", errors.len()),
-                None => tf!("{} foto rinominate", "{} photos renamed", items.len()),
-            };
-            if !all.is_empty() {
-                self.undo.push(Action::Files(all));
-                self.redo.clear();
-            }
-            self.files.rename_open = false;
-            self.files.rename_preview.clear();
-            self.reload_folder(first);
-        }
-        if !open {
-            self.files.rename_open = false;
-            self.files.rename_preview.clear();
         }
     }
 

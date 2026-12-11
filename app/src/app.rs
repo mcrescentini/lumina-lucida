@@ -26,6 +26,7 @@ mod view;
 mod workspace;
 pub mod layout;
 mod views;
+mod renameui;
 mod filter;
 pub mod menu;
 mod settings;
@@ -89,6 +90,9 @@ struct Prefs {
     show_dirs: bool,
     /// The workspace last chosen (highlighted in the toolbar).
     workspace_name: String,
+    /// Batch rename: the last settings and the saved presets.
+    rename_spec: crate::rename::Spec,
+    rename_presets: Vec<crate::rename::Preset>,
 }
 
 /// Payload of photos dragged from the grid (onto folders, export presets).
@@ -163,6 +167,8 @@ impl Default for Prefs {
             grid_style: layout::GridStyle::Thumbs,
             show_dirs: true,
             workspace_name: String::new(),
+            rename_spec: crate::rename::Spec::default(),
+            rename_presets: Vec::new(),
         }
     }
 }
@@ -249,6 +255,7 @@ pub struct App {
     script_selecting: bool,
     about_open: bool,
     settings_open: bool,
+    renameui: renameui::RenameUi,
     nav: layout::NavUi,
     /// Menu choices from the native bar, run at the start of the next frame.
     menu_queue: Vec<String>,
@@ -348,6 +355,7 @@ impl App {
             script_selecting: false,
             about_open: false,
             settings_open: false,
+            renameui: renameui::RenameUi::default(),
             nav: layout::NavUi::default(),
             menu_queue: Vec::new(),
             #[cfg(target_os = "macos")]
@@ -883,7 +891,7 @@ impl App {
             return;
         }
         if pressed(Key::F2) {
-            self.files.rename_open = true;
+            self.open_rename();
         }
         let alt = ctx.input(|i| i.modifiers.alt);
         if alt {

@@ -76,9 +76,10 @@ pub fn move_file(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// A base name free for every extension of the group in `dir` (adds `_1`, `_2`… when needed).
 pub fn free_stem(dir: &Path, stem: &str, exts: &[String], ignore: &[PathBuf]) -> String {
+    // Case-insensitive disks (macOS, Windows): "A.JPG" and "A.jpg" are the same file.
     let taken = |s: &str| exts.iter().any(|e| {
         let p = dir.join(format!("{s}.{e}"));
-        p.exists() && !ignore.contains(&p)
+        p.exists() && !ignore.iter().any(|i| i == &p || i.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
     });
     if !taken(stem) {
         return stem.to_string();
@@ -92,9 +93,14 @@ fn ext_original(p: &Path) -> String {
 
 /// Copies or moves every file of `item` into `dest`, optionally under a new base name.
 pub fn transfer(item: &Item, dest: &Path, copy: bool, new_stem: Option<&str>) -> Result<Done, String> {
+    transfer_cased(item, dest, copy, new_stem, crate::rename::Case::Keep)
+}
+
+/// Like [`transfer`], also changing the case of the extensions (batch rename).
+pub fn transfer_cased(item: &Item, dest: &Path, copy: bool, new_stem: Option<&str>, ext_case: crate::rename::Case) -> Result<Done, String> {
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let files = item.files();
-    let exts: Vec<String> = files.iter().map(|p| ext_original(p)).collect();
+    let exts: Vec<String> = files.iter().map(|p| ext_case.apply(&ext_original(p))).collect();
     let wanted = new_stem.unwrap_or(&item.stem);
     // Renaming in place must not collide with the group's own files.
     let ignore = if !copy && dest == item.dir { files.clone() } else { Vec::new() };

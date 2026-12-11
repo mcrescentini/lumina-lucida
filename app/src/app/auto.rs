@@ -165,7 +165,7 @@ impl App {
             "search" => self.search.open = true,
             "dupes" => self.dupes.open = true,
             "ingest" => self.open_ingest(),
-            "rename" => self.files.rename_open = true,
+            "rename" => self.open_rename(),
             "templates" => self.metaui.show_templates = true,
             "screenshot" => {
                 self.screenshot_to = Some(PathBuf::from(arg));

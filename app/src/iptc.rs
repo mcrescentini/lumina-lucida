@@ -298,6 +298,23 @@ pub fn read_all(item: &Item) -> BTreeMap<&'static str, Value> {
     out
 }
 
+/// A single XMP property of an item as text (sidecar first, then embedded XMP).
+pub fn read_prop(item: &Item, prop: xmp::Prop) -> Option<String> {
+    let mut sources: Vec<String> = Vec::new();
+    if let Some(s) = &item.current_sidecar()
+        && let Ok(t) = std::fs::read_to_string(s)
+        && let Some(x) = crate::meta::find_xmp(t.as_bytes())
+    {
+        sources.push(x.to_string());
+    }
+    for p in [&item.jpeg, &item.other, &item.raw].into_iter().flatten() {
+        if let Some(x) = embedded_xmp(p) {
+            sources.push(x);
+        }
+    }
+    sources.iter().find_map(|x| xmp::get(x, prop)).map(|v| to_text(&v))
+}
+
 fn jpeg_head(p: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut buf = Vec::new();
