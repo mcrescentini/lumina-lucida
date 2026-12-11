@@ -15,6 +15,9 @@ mod auto;
 mod files;
 mod map;
 mod metaui;
+
+#[cfg(test)]
+pub use metaui::common_values as common_values_for_tests;
 mod outputui;
 mod search;
 mod view;

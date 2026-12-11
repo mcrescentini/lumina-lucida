@@ -22,13 +22,16 @@ pub enum RightTab {
     Map,
 }
 
-pub type Loaded = (u64, usize, BTreeMap<&'static str, Value>);
+/// (epoch, selection key, common values, fields whose values differ across the selection)
+pub type Loaded = (u64, u64, BTreeMap<&'static str, Value>, HashSet<&'static str>);
 
 /// State of the metadata editor for the photo under the cursor.
 pub struct MetaUi {
     pub tab: RightTab,
-    idx: Option<usize>,
+    /// Which photos the editor shows (the cursor and the edit targets).
+    key: Option<u64>,
     loaded: Option<BTreeMap<&'static str, Value>>,
+    mixed: HashSet<&'static str>,
     text: HashMap<&'static str, String>,
     dirty: HashSet<&'static str>,
     kw_input: String,
@@ -40,6 +43,9 @@ pub struct MetaUi {
     pub codes: Codes,
     pub clip: Option<Vec<Edit>>,
     config_dir: Option<PathBuf>,
+    /// Keyword library (Lightroom export format, `keywords.txt` in the settings folder).
+    library: Vec<crate::keywords::Node>,
+    lib_filter: String,
 }
 
 impl MetaUi {
@@ -48,10 +54,12 @@ impl MetaUi {
         let config_dir = crate::paths::config_dir();
         let templates = config_dir.as_ref().map(|d| iptc::load_templates(&d.join("templates.json"))).unwrap_or_default();
         let codes = config_dir.as_ref().map(|d| Codes::load(&d.join("codes.txt"))).unwrap_or_default();
+        let library = config_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("keywords.txt")).ok()).map(|t| crate::keywords::parse(&t)).unwrap_or_default();
         Self {
             tab: RightTab::Info,
-            idx: None,
+            key: None,
             loaded: None,
+            mixed: HashSet::new(),
             text: HashMap::new(),
             dirty: HashSet::new(),
             kw_input: String::new(),
@@ -63,6 +71,15 @@ impl MetaUi {
             codes,
             clip: None,
             config_dir,
+            library,
+            lib_filter: String::new(),
+        }
+    }
+
+    fn save_library(&self) {
+        if let Some(d) = &self.config_dir {
+            let _ = std::fs::create_dir_all(d);
+            let _ = crate::writer::atomic_write(&d.join("keywords.txt"), crate::keywords::serialize(&self.library).as_bytes());
         }
     }
 
@@ -82,7 +99,7 @@ impl MetaUi {
     }
 
     pub fn invalidate(&mut self) {
-        self.idx = None;
+        self.key = None;
         self.loaded = None;
         self.dirty.clear();
     }
@@ -102,29 +119,39 @@ pub fn open_in_os(path: &std::path::Path) {
 impl App {
     /// Loads the IPTC fields of the photo under the cursor in the background.
     pub(super) fn sync_meta_editor(&mut self) {
-        while let Ok((epoch, idx, map)) = self.metaui.rx.try_recv() {
-            if epoch == self.epoch && Some(idx) == self.metaui.idx {
+        while let Ok((epoch, key, map, mixed)) = self.metaui.rx.try_recv() {
+            if epoch == self.epoch && Some(key) == self.metaui.key {
                 self.metaui.text = map.iter().map(|(k, v)| (*k, iptc::to_text(v))).collect();
                 self.metaui.loaded = Some(map);
+                self.metaui.mixed = mixed;
                 self.metaui.dirty.clear();
             }
         }
-        let cur = self.current();
-        if cur != self.metaui.idx {
+        let targets = self.edit_targets();
+        let key = (!targets.is_empty()).then(|| {
+            let mut h = xxhash_rust::xxh3::Xxh3::new();
+            for t in &targets {
+                h.update(&t.to_le_bytes());
+            }
+            h.digest()
+        });
+        if key != self.metaui.key {
             if !self.metaui.dirty.is_empty() {
                 self.status = "Modifiche ai metadati non applicate scartate".into();
             }
-            self.metaui.idx = cur;
+            self.metaui.key = key;
             self.metaui.loaded = None;
             self.metaui.text.clear();
+            self.metaui.mixed.clear();
             self.metaui.dirty.clear();
-            if let Some(idx) = cur {
-                let item = self.items[idx].clone();
+            if let Some(key) = key {
+                let items: Vec<_> = targets.iter().map(|&i| self.items[i].clone()).collect();
                 let tx = self.metaui.tx.clone();
                 let epoch = self.epoch;
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send((epoch, idx, iptc::read_all(&item)));
+                    let (common, mixed) = common_values(&items);
+                    let _ = tx.send((epoch, key, common, mixed));
                     ctx.request_repaint();
                 });
             }
@@ -214,8 +241,11 @@ impl App {
                 }
                 let dirty = self.metaui.dirty.contains(f.id);
                 ui.label(RichText::new(f.label).color(if dirty { theme::ACCENT() } else { theme::TEXT_DIM() }));
+                let mixed = self.metaui.mixed.contains(f.id) && !dirty;
                 let text = self.metaui.text.entry(f.id).or_default();
                 let edit = if f.multiline { egui::TextEdit::multiline(text).desired_rows(3) } else { egui::TextEdit::singleline(text) };
+                // Different values across the selection: left alone unless typed into.
+                let edit = if mixed { edit.hint_text(RichText::new("(valori diversi)").italics()) } else { edit };
                 let resp = ui.add(edit.desired_width(f32::INFINITY));
                 if resp.changed() {
                     self.metaui.dirty.insert(f.id);
@@ -321,7 +351,9 @@ impl App {
             for k in text.split([',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
                 self.prefs.recent_keywords.retain(|r| r != k);
                 self.prefs.recent_keywords.insert(0, k.to_string());
+                crate::keywords::insert(&mut self.metaui.library, k);
             }
+            self.metaui.save_library();
             self.prefs.recent_keywords.truncate(60);
             edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text });
         }
@@ -340,6 +372,68 @@ impl App {
                 }
             });
         }
+        ui.add_space(10.0);
+        ui.label(RichText::new("LIBRERIA").small().color(theme::TEXT_DIM()));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.metaui.lib_filter).hint_text("Cerca…").desired_width(130.0));
+            if ui.small_button("Importa…").on_hover_text("File di keyword esportato da Lightroom o Photo Mechanic").clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("Keyword", &["txt"]).pick_file()
+                && let Ok(t) = std::fs::read_to_string(&p)
+            {
+                for (path, cat) in crate::keywords::paths(&crate::keywords::parse(&t)) {
+                    if !cat {
+                        crate::keywords::insert(&mut self.metaui.library, &path);
+                    }
+                }
+                self.metaui.save_library();
+            }
+            if ui.small_button("Esporta…").clicked()
+                && let Some(p) = rfd::FileDialog::new().set_file_name("keyword.txt").save_file()
+            {
+                let _ = std::fs::write(p, crate::keywords::serialize(&self.metaui.library));
+            }
+        });
+        if self.metaui.library.is_empty() {
+            ui.label(RichText::new("Vuota: le keyword aggiunte vengono salvate qui, oppure importa l'esportazione di Lightroom.").small().color(theme::TEXT_DIM()));
+        }
+        let filter = self.metaui.lib_filter.trim().to_lowercase();
+        let library = self.metaui.library.clone();
+        egui::ScrollArea::vertical().max_height(320.0).id_salt("kw-lib").show(ui, |ui| {
+            fn node_ui(ui: &mut Ui, n: &crate::keywords::Node, prefix: &str, flat: &[String], hier: &[String], filter: &str, edits: &mut Vec<Edit>) {
+                let path = if prefix.is_empty() { n.name.clone() } else { format!("{prefix}|{}", n.name) };
+                let matches = |p: &str| filter.is_empty() || p.to_lowercase().contains(filter);
+                let any_match = crate::keywords::paths(std::slice::from_ref(n)).iter().any(|(p, _)| matches(&format!("{prefix}|{p}")));
+                if !any_match {
+                    return;
+                }
+                let on = hier.iter().any(|h| h.eq_ignore_ascii_case(&path)) || (!n.category && flat.iter().any(|f| f.eq_ignore_ascii_case(&n.name)));
+                let row = |ui: &mut Ui, edits: &mut Vec<Edit>| {
+                    if n.category {
+                        ui.label(RichText::new(&n.name).italics());
+                    } else {
+                        let mut v = on;
+                        if ui.checkbox(&mut v, &n.name).on_hover_text(path.replace('|', " › ")).changed() {
+                            edits.push(Edit { field: "keywords".into(), mode: if v { Mode::Append } else { Mode::Remove }, text: if v { path.clone() } else { n.name.clone() } });
+                        }
+                    }
+                };
+                if n.children.is_empty() {
+                    row(ui, edits);
+                } else {
+                    let id = ui.make_persistent_id(("kw", &path));
+                    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !filter.is_empty())
+                        .show_header(ui, |ui| row(ui, edits))
+                        .body(|ui| {
+                            for c in &n.children {
+                                node_ui(ui, c, &path, flat, hier, filter, edits);
+                            }
+                        });
+                }
+            }
+            for n in &library {
+                node_ui(ui, n, "", &flat, &hier, &filter, &mut edits);
+            }
+        });
         for e in edits {
             self.apply_iptc(vec![e]);
         }
@@ -447,6 +541,25 @@ impl App {
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
         ui.add_space(4.0);
     }
+}
+
+/// Values shared by all `items`, and the fields whose values differ among them.
+pub fn common_values(items: &[crate::catalog::Item]) -> (BTreeMap<&'static str, Value>, HashSet<&'static str>) {
+    let all: Vec<BTreeMap<&'static str, Value>> = items.iter().map(iptc::read_all).collect();
+    let mut common = BTreeMap::new();
+    let mut mixed = HashSet::new();
+    let ids: HashSet<&'static str> = all.iter().flat_map(|m| m.keys().copied()).collect();
+    for id in ids {
+        let first = all[0].get(id);
+        if all.iter().all(|m| m.get(id) == first) {
+            if let Some(v) = first {
+                common.insert(id, v.clone());
+            }
+        } else {
+            mixed.insert(id);
+        }
+    }
+    (common, mixed)
 }
 
 fn merge_hier(flat: &Value, hier: &Value) -> String {

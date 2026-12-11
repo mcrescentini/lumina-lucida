@@ -12,6 +12,7 @@ mod geo;
 mod ingest;
 mod iim;
 mod iptc;
+mod keywords;
 mod jpegmeta;
 mod loader;
 mod meta;

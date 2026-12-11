@@ -416,3 +416,52 @@ fn keep_iim_sample() {
         Edit { field: "city".into(), mode: Mode::Replace, text: "Roma".into() },
     ])).unwrap();
 }
+
+#[test]
+fn editor_sees_common_and_mixed_values() {
+    use crate::iptc::{Edit, Mode};
+    let dir = tempfile::tempdir().unwrap();
+    for (n, city) in [("a", "Roma"), ("b", "Milano")] {
+        let p = dir.path().join(format!("{n}.jpg"));
+        write_jpeg(&p, 32, 32);
+        crate::writer::write_with(&p, &|x| crate::iptc::apply_edits(x, &[
+            Edit { field: "city".into(), mode: Mode::Replace, text: city.into() },
+            Edit { field: "creator".into(), mode: Mode::Replace, text: "Anna".into() },
+        ])).unwrap();
+    }
+    let items = catalog::scan(dir.path()).unwrap().items;
+    let (common, mixed) = crate::app::common_values_for_tests(&items);
+    assert_eq!(common.get("creator"), Some(&crate::xmp::Value::Seq(vec!["Anna".into()])));
+    assert!(!common.contains_key("city") && mixed.contains("city"));
+}
+
+/// Builds `$LUCIDA_INTEROP/` with copies of the user's photos tagged by Lucida, for checking in
+/// Lightroom, Bridge and Photo Mechanic (see docs/roadmaps/INTEROP.md).
+#[test]
+fn make_interop_folder() {
+    let Ok(out) = std::env::var("LUCIDA_INTEROP") else { return };
+    use crate::iptc::{Edit, Mode};
+    use crate::writer::{Change, write_with};
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    let out = Path::new(&out);
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::create_dir_all(out).unwrap();
+    for f in ["MCF43731.RAF", "MCF43731.JPG", "DJI_20261010112402_0007_D.DNG"] {
+        std::fs::copy(src.join(f), out.join(f)).unwrap();
+    }
+    let edits = vec![
+        Edit { field: "title".into(), mode: Mode::Replace, text: "Interop Lucida".into() },
+        Edit { field: "description".into(), mode: Mode::Replace, text: "Didascalia scritta da Lucida: àèìòù".into() },
+        Edit { field: "keywords".into(), mode: Mode::Replace, text: "lucida-test, Luoghi|Italia|Umbria".into() },
+        Edit { field: "creator".into(), mode: Mode::Replace, text: "Matteo Crescentini".into() },
+        Edit { field: "rights".into(), mode: Mode::Replace, text: "© 2026 Matteo Crescentini".into() },
+        Edit { field: "city".into(), mode: Mode::Replace, text: "Perugia".into() },
+        Edit { field: "country".into(), mode: Mode::Replace, text: "Italia".into() },
+    ];
+    let change = Change { rating: Some(4), label: Some(Some(meta::Label::Green)), tagged: Some(true), orientation: None };
+    for it in catalog::scan(out).unwrap().items {
+        for t in it.write_targets() {
+            write_with(&t, &|x| crate::iptc::apply_edits(change.apply_xmp(x)?, &edits)).unwrap();
+        }
+    }
+}
