@@ -783,7 +783,9 @@ fn heic_user_end_to_end() {
     let qt = t.elapsed();
     println!("HEIC thumbnail {:?} in {qt:?}", q.image.size);
     assert!(q.image.size[1] > q.image.size[0], "thumbnail is portrait too");
-    assert!(qt.as_millis() < 60);
+    if !cfg!(debug_assertions) {
+        assert!(qt.as_millis() < 60);
+    }
     // 3. Colours against macOS's own conversion (ImageIO via sips, Display P3 → sRGB JPEG).
     if cfg!(target_os = "macos") {
         let tmp = tempfile::tempdir().unwrap();

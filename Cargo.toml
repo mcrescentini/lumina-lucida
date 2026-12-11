@@ -9,6 +9,22 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# Workspace decoders are hot paths: optimised in dev builds too.
+[profile.dev.package.heic-rs]
+opt-level = 3
+
+[profile.dev.package.lucida-raw]
+opt-level = 3
+
+[profile.dev.package.lucida-cms]
+opt-level = 3
+
+[profile.dev.package.lucida-codecs]
+opt-level = 3
+
+[profile.dev.package.lucida-psd]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 4

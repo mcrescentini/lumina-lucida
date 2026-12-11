@@ -565,14 +565,15 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         }
         let desc = format!("Anteprima incorporata {}×{}", rgb.w, rgb.h);
         Ok((rgb, orientation, desc))
-    } else if catalog::is_jpeg(path) {
+    } else if catalog::is_jpeg(path) || (bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && !matches!(catalog::ext_of(path).as_str(), "mpo" | "jps")) {
+        // Also JPEG content behind another extension (some phone exports name JPEGs .heic).
         let mut rgb = decode_jpeg(bytes)?;
         if let Some(icc) = jpeg_icc(bytes) {
             to_srgb_icc(&mut rgb, &icc);
         }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
-    } else if is_heif(path) {
+    } else if is_heif(path) && !bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         let rgb = decode_heif(bytes)?;
         let desc = format!("HEIC {}×{}", rgb.w, rgb.h);
         Ok((rgb, 1, desc))
@@ -629,13 +630,13 @@ pub fn quick_thumb(path: &Path) -> Option<ThumbData> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(1 << 20).read_to_end(&mut head).ok()?;
-    if is_heif(path) {
+    if is_heif(path) && !head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         let bytes = std::fs::read(path).ok()?;
         let mut rgb = heif_thumbnail(&bytes)?;
         to_display(&mut rgb);
         return Some(ThumbData { image: to_color(&rgb), orientation: 1 });
     }
-    let jpeg: &[u8] = if catalog::is_jpeg(path) {
+    let jpeg: &[u8] = if catalog::is_jpeg(path) || head.starts_with(&[0xFF, 0xD8, 0xFF]) {
         &head
     } else if head.starts_with(b"FUJIFILMCCD-RAW") {
         // RAF: big-endian offset of the embedded JPEG at byte 84.
