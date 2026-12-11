@@ -1,7 +1,7 @@
 #!/bin/sh
 # Regenerates the README screenshots (docs/screenshots/{it,en}-*.jpg) without a window or display:
 # the real UI is rendered off screen with egui_kittest + wgpu on a demo folder made from the CC0
-# RAW samples in target/corpus (see docs/roadmaps/STATO.md for how they were downloaded).
+# RAW samples in target/corpus.
 set -eu
 cd "$(dirname "$0")/.."
 DEMO=/tmp/LucidaDemo

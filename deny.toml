@@ -5,7 +5,7 @@ confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "allow"
-# No C libraries built behind the user's back (see docs/roadmaps/02-dipendenze-standalone.md).
+# No C libraries built behind the user's back.
 deny = [{ name = "openssl-sys" }, { name = "libsqlite3-sys" }, { name = "lcms2-sys" }, { name = "libheif-sys" }, { name = "mozjpeg-sys" }, { name = "turbojpeg-sys" }]
 
 [advisories]

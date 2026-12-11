@@ -437,7 +437,7 @@ fn editor_sees_common_and_mixed_values() {
 }
 
 /// Builds `$LUCIDA_INTEROP/` with copies of the user's photos tagged by Lucida, for checking in
-/// Lightroom, Bridge and Photo Mechanic (see docs/roadmaps/INTEROP.md).
+/// Lightroom, Bridge and Photo Mechanic.
 #[test]
 fn make_interop_folder() {
     let Ok(out) = std::env::var("LUCIDA_INTEROP") else { return };
