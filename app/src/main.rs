@@ -23,6 +23,7 @@ mod remote;
 mod script;
 mod similar;
 mod theme;
+mod update;
 mod vars;
 mod writer;
 mod xmp;

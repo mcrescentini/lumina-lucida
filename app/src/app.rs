@@ -66,6 +66,9 @@ struct Prefs {
     monitor_color: bool,
     workspaces: Vec<workspace::Workspace>,
     shortcuts: Vec<workspace::Shortcut>,
+    /// Update check (off by default) and where to look.
+    check_updates: bool,
+    update_url: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +141,8 @@ impl Default for Prefs {
             monitor_color: true,
             workspaces: Vec::new(),
             shortcuts: Vec::new(),
+            check_updates: false,
+            update_url: String::new(),
         }
     }
 }
@@ -226,6 +231,8 @@ pub struct App {
     stacks: bool,
     stack_members: HashMap<usize, Vec<usize>>,
     workspace: workspace::WorkspaceUi,
+    update_rx: Option<crossbeam_channel::Receiver<Result<Option<crate::update::Release>, String>>>,
+    update_found: Option<crate::update::Release>,
     displays: Vec<crate::display::Display>,
     display_rx: Option<std::sync::mpsc::Receiver<crate::display::Detection>>,
     display_now: Option<(u32, u64)>,
@@ -306,6 +313,8 @@ impl App {
             stacks: false,
             stack_members: HashMap::new(),
             workspace: workspace::WorkspaceUi::default(),
+            update_rx: None,
+            update_found: None,
             displays: Vec::new(),
             display_rx: crate::display::detect_async(),
             display_now: None,
@@ -333,6 +342,9 @@ impl App {
         };
         if let Some(p) = start {
             app.open_path(&p);
+        }
+        if app.prefs.check_updates && !app.prefs.update_url.trim().is_empty() {
+            app.start_update_check();
         }
         app
     }
@@ -1539,6 +1551,33 @@ impl App {
 }
 
 impl App {
+    fn start_update_check(&mut self) {
+        let url = self.prefs.update_url.trim().to_string();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.update_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::check(&url));
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_update(&mut self) {
+        if let Some(rx) = &self.update_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            self.update_rx = None;
+            match r {
+                Ok(Some(rel)) => {
+                    self.status = format!("Disponibile Lucida {} (Vista › Informazioni)", rel.version);
+                    self.update_found = Some(rel);
+                }
+                Ok(None) => self.status = "Lucida è aggiornato".into(),
+                Err(e) => log::warn!("controllo aggiornamenti: {e}"),
+            }
+        }
+    }
+
     /// Picks the profile of the display the window is on and re-renders when it changes.
     fn sync_display(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.display_rx
@@ -1585,6 +1624,21 @@ impl App {
             } else {
                 ui.label(egui::RichText::new("Schermo: profilo sRGB (gestione colore del monitor non attiva)").small().color(theme::TEXT_DIM()));
             }
+            ui.separator();
+            ui.checkbox(&mut self.prefs.check_updates, "Controlla gli aggiornamenti all'avvio");
+            ui.horizontal(|ui| {
+                ui.label("Indirizzo");
+                ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text("https://…/latest.json").desired_width(260.0));
+                if ui.add_enabled(!self.prefs.update_url.trim().is_empty() && self.update_rx.is_none(), egui::Button::new("Controlla ora")).clicked() {
+                    self.start_update_check();
+                }
+            });
+            if let Some(r) = &self.update_found {
+                ui.label(egui::RichText::new(format!("Nuova versione {}: {}", r.version, r.notes)).color(theme::ACCENT()));
+                if ui.button("Scarica").clicked() {
+                    let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" }).arg(&r.url).spawn();
+                }
+            }
             let mode = if crate::paths::is_portable() { "portabile" } else { "standard" };
             ui.label(egui::RichText::new(format!("Modalità {mode} · impostazioni in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
         });
@@ -1620,6 +1674,7 @@ impl eframe::App for App {
         self.scripts_window(&ctx);
         self.hot_folder_tick(&ctx);
         self.about_window(&ctx);
+        self.poll_update();
         self.shortcuts_window(&ctx);
         self.sync_display(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));

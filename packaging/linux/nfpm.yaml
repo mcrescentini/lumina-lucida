@@ -20,8 +20,16 @@ contents:
     dst: /usr/share/icons/hicolor/512x512/apps/lucida.png
   - src: THIRD-PARTY-NOTICES.md
     dst: /usr/share/doc/lucida/THIRD-PARTY-NOTICES.md
-depends:
-  - libxkbcommon0 | libxkbcommon
-  - libwayland-client0 | libwayland-client
-recommends:
-  - curl
+overrides:
+  deb:
+    depends:
+      - libxkbcommon0
+      - libwayland-client0
+    recommends:
+      - curl
+  rpm:
+    depends:
+      - libxkbcommon
+      - libwayland-client
+    recommends:
+      - curl

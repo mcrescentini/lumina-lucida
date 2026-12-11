@@ -19,7 +19,8 @@ chmod +x "$DIR/AppRun"
 tar -C target/dist -czf "target/dist/lucida-$VERSION-linux-$ARCH.tar.gz" Lucida.AppDir
 if command -v nfpm >/dev/null 2>&1; then
     for fmt in deb rpm; do
-        ARCH=$ARCH VERSION=$VERSION nfpm package -p $fmt -f packaging/linux/nfpm.yaml -t target/dist/
+        case "$ARCH" in x86_64) NARCH=amd64 ;; aarch64) NARCH=arm64 ;; *) NARCH=$ARCH ;; esac
+        ARCH=$NARCH VERSION=$VERSION nfpm package -p $fmt -f packaging/linux/nfpm.yaml -t target/dist/
     done
 fi
 if command -v appimagetool >/dev/null 2>&1; then
