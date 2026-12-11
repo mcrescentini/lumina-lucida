@@ -457,7 +457,7 @@ impl PsdFile {
         let named = names.as_ref().filter(|n| n.len() >= extra).map(|n| n.first().is_some_and(|n| n == crate::resources::TRANSPARENCY_NAME));
         // The name is localised ("透明部分" from a Japanese Reference); its alpha id is 0 in any
         // language (user channels get other ids).
-        let ids = self.resource(crate::resources::ids::ALPHA_IDS).map(|r| r.data.chunks_exact(4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).collect::<Vec<_>>());
+        let ids = self.resource(crate::resources::ids::ALPHA_IDS).map(|r| r.data.as_chunks::<4>().0.iter().map(|b| u32::from_be_bytes(*b)).collect::<Vec<_>>());
         // Only while the two lists agree: names that cover the channels and leave it out win
         // over a stale id list.
         let no_channel_info =

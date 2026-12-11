@@ -459,6 +459,7 @@ pub(crate) fn decode(data: &[u8], max_samples: usize) -> Result<(Frame, Vec<u16>
             continue;
         }
         for x in 0..f.width {
+            #[allow(clippy::needless_range_loop)] // `c` also addresses the interleaved row
             for c in 0..nc {
                 let i = x * nc + c;
                 let px = if x == 0 {

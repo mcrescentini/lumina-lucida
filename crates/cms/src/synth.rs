@@ -119,6 +119,7 @@ impl CmykModel {
             (v + 4.0 * self.tvi[i] * v * (1.0 - v)).clamp(0.0, 1.0)
         });
         let mut s = [0.0; 3];
+        #[allow(clippy::needless_range_loop)] // `m` is also a bit mask over the four inks
         for m in 0..16 {
             let mut w = 1.0;
             for (i, ai) in a.iter().enumerate() {

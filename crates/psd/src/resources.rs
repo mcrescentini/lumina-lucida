@@ -286,7 +286,7 @@ pub fn unicode_names(data: &[u8]) -> Vec<String> {
         at += 4;
         let Some(end) = (u32::from_be_bytes(len) as usize).checked_mul(2).and_then(|n| at.checked_add(n)) else { break };
         let Some(b) = data.get(at..end) else { break };
-        let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         out.push(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string());
         at = end;
     }
