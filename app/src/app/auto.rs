@@ -68,6 +68,8 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("tab.map", "Pannello Mappa"),
     ("current", "Percorso della foto corrente"),
     ("list", "Elenco delle foto mostrate"),
+    ("facet", "Filtro: facet <campo> <valore> (camera, lens, iso, keywords, kind, created…)"),
+    ("facet.clear", "Azzera il filtro"),
 ];
 
 pub struct HotFolder {
@@ -379,6 +381,11 @@ impl App {
                 self.status = tx!("Rapporto diagnostico copiato negli appunti: incollalo nella segnalazione", "Diagnostic report copied to the clipboard: paste it into your report").into();
             }
             "recent.none" => {}
+            "facet" => self.facet_toggle(arg)?,
+            "facet.clear" => {
+                self.facets.clear();
+                self.rebuild_view();
+            }
             "style" => {
                 self.prefs.grid_style = match arg {
                     "details" => super::layout::GridStyle::Details,

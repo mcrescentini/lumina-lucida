@@ -26,20 +26,25 @@ pub struct SearchUi {
     last: Option<String>,
 }
 
-pub type Hay = (u64, Vec<(usize, String)>);
+/// Searchable text and the index entry (facets of the Filter panel) of each item.
+pub type Hay = (u64, Vec<(usize, String, crate::index::Entry)>);
 
 impl App {
     /// Keeps the index of the shown items fresh in the background and collects their searchable text.
     pub(super) fn start_indexing(&mut self) {
-        let Some(index) = self.index.clone() else { return };
+        let index = self.index.clone();
         let items = self.items.clone();
         let tx = self.hay_tx.clone();
         let epoch = self.epoch;
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             for (chunk_no, chunk) in items.chunks(48).enumerate() {
-                let entries = index.refresh(chunk);
-                let hay = entries.iter().enumerate().map(|(i, e)| (chunk_no * 48 + i, e.haystack())).collect();
+                // Without the index database (read-only disk…), read the files directly.
+                let entries = match &index {
+                    Some(index) => index.refresh(chunk),
+                    None => chunk.iter().map(crate::index::entry_for).collect(),
+                };
+                let hay = entries.into_iter().enumerate().map(|(i, e)| (chunk_no * 48 + i, e.haystack(), e)).collect();
                 if tx.send((epoch, hay)).is_err() {
                     return;
                 }
@@ -52,11 +57,14 @@ impl App {
         let mut changed = false;
         while let Ok((epoch, hay)) = self.hay_rx.try_recv() {
             if epoch == self.epoch {
-                self.haystack.extend(hay);
+                for (i, text, entry) in hay {
+                    self.haystack.insert(i, text);
+                    self.entries.insert(i, entry);
+                }
                 changed = true;
             }
         }
-        if changed && !self.quick.trim().is_empty() {
+        if changed && (!self.quick.trim().is_empty() || self.facets.active()) {
             self.rebuild_view();
         }
         if let Some(rx) = &self.search.indexing {

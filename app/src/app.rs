@@ -126,26 +126,6 @@ impl Sort {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum KindFilter {
-    All,
-    Raw,
-    Jpeg,
-    Pairs,
-}
-
-impl KindFilter {
-    const ALL: [KindFilter; 4] = [KindFilter::All, KindFilter::Raw, KindFilter::Jpeg, KindFilter::Pairs];
-    fn label(self) -> &'static str {
-        match self {
-            KindFilter::All => tx!("Tutti i file", "All files"),
-            KindFilter::Raw => tx!("Con RAW", "With RAW"),
-            KindFilter::Jpeg => tx!("Con JPEG", "With JPEG"),
-            KindFilter::Pairs => tx!("Coppie RAW+JPEG", "RAW+JPEG pairs"),
-        }
-    }
-}
-
 /// One undoable action: metadata edits (item, before, after) or file operations.
 enum Action {
     Meta(Vec<(usize, Meta, Meta)>),
@@ -250,11 +230,13 @@ pub struct App {
     show_peak: bool,
     loupe: bool,
     slideshow: Option<f64>,
-    day_filter: Option<String>,
     cmp_zoom: f32,
     cmp_pan: Vec2,
     index: Option<std::sync::Arc<crate::index::Index>>,
     haystack: HashMap<usize, String>,
+    /// Index entries of the shown items (camera, lens, keywords… for the Filter panel).
+    entries: HashMap<usize, crate::index::Entry>,
+    facets: filter::Facets,
     hay_tx: crossbeam_channel::Sender<search::Hay>,
     hay_rx: crossbeam_channel::Receiver<search::Hay>,
     quick: String,
@@ -298,7 +280,6 @@ pub struct App {
     min_rating: i8,
     label_filter: Option<Label>,
     tag_filter: bool,
-    kind_filter: KindFilter,
     scroll_grid: bool,
     scroll_strip: bool,
     grid_cols: usize,
@@ -348,11 +329,12 @@ impl App {
             show_peak: false,
             loupe: false,
             slideshow: None,
-            day_filter: None,
             cmp_zoom: 1.0,
             cmp_pan: Vec2::ZERO,
             index: search::open_index(),
             haystack: HashMap::new(),
+            entries: HashMap::new(),
+            facets: filter::Facets::default(),
             hay_tx,
             hay_rx,
             quick: String::new(),
@@ -394,7 +376,6 @@ impl App {
             min_rating: 0,
             label_filter: None,
             tag_filter: false,
-            kind_filter: KindFilter::All,
             scroll_grid: false,
             scroll_strip: false,
             grid_cols: 1,
@@ -465,6 +446,10 @@ impl App {
         self.developed.clear();
         self.metaui.invalidate();
         self.haystack.clear();
+        self.entries.clear();
+        if !self.facets.pinned {
+            self.facets.clear();
+        }
         // Item indices change: metadata undo no longer applies, file operations still do.
         self.undo.retain(|a| matches!(a, Action::Files(_)));
         self.redo.clear();
@@ -499,19 +484,11 @@ impl App {
     fn passes_filter(&self, idx: usize) -> bool {
         let m = self.metas.get(&idx).copied().unwrap_or_default();
         let rating_ok = if self.min_rating < 0 { m.rating < 0 } else { m.rating >= self.min_rating };
-        let it = &self.items[idx];
-        let kind_ok = match self.kind_filter {
-            KindFilter::All => true,
-            KindFilter::Raw => it.raw.is_some(),
-            KindFilter::Jpeg => it.jpeg.is_some(),
-            KindFilter::Pairs => it.raw.is_some() && it.jpeg.is_some(),
-        };
-        let day_ok = self.day_filter.as_ref().is_none_or(|d| self.dates.get(&idx).is_some_and(|x| x.get(..10).map(|s| s.replace(':', "-")).as_deref() == Some(d.as_str())));
-        rating_ok && kind_ok && day_ok && self.quick_match(idx) && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l))
+        rating_ok && self.quick_match(idx) && (!self.tag_filter || m.tagged) && self.label_filter.is_none_or(|l| m.label == Some(l)) && self.facets_pass(idx, None)
     }
 
     fn filter_active(&self) -> bool {
-        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some() || !self.quick.trim().is_empty() || self.stacks
+        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || !self.quick.trim().is_empty() || self.stacks || self.facets.active()
     }
 
     /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
@@ -742,12 +719,14 @@ impl App {
         if data.source.starts_with("RAW sviluppato") && Some(idx) == self.current() {
             self.status = tf!("{} pronto (D)", "{} ready (D)", data.source);
         }
-        let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
-        let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
-        let frames = data.frames.into_iter().enumerate().map(|(n, (f, ms))| (ctx.load_texture(format!("frame{n}-{idx}"), f, TextureOptions::LINEAR), ms)).collect();
-        let levels = data.levels.into_iter().enumerate().map(|(n, l)| ctx.load_texture(format!("lvl{n}-{idx}"), l, TextureOptions::LINEAR)).collect();
-        let clip = ctx.load_texture(format!("clip-{idx}"), data.clipping, TextureOptions::NEAREST);
-        let peak = ctx.load_texture(format!("peak-{idx}"), data.peaking, TextureOptions::LINEAR);
+        // Older GPUs take 2048 px textures at most: shrink what does not fit, drop the full size.
+        let max = ctx.input(|i| i.max_texture_side).max(512);
+        let screen = ctx.load_texture(format!("screen-{idx}"), fit_texture(data.screen, max), TextureOptions::LINEAR);
+        let full = data.full.filter(|f| f.size[0].max(f.size[1]) <= max).map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
+        let frames = data.frames.into_iter().enumerate().map(|(n, (f, ms))| (ctx.load_texture(format!("frame{n}-{idx}"), fit_texture(f, max), TextureOptions::LINEAR), ms)).collect();
+        let levels = data.levels.into_iter().enumerate().map(|(n, l)| ctx.load_texture(format!("lvl{n}-{idx}"), fit_texture(l, max), TextureOptions::LINEAR)).collect();
+        let clip = ctx.load_texture(format!("clip-{idx}"), fit_texture(data.clipping, max), TextureOptions::NEAREST);
+        let peak = ctx.load_texture(format!("peak-{idx}"), fit_texture(data.peaking, max), TextureOptions::LINEAR);
         self.fulls.insert(idx, Full { screen, full, levels, frames, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
     }
 
@@ -1639,6 +1618,35 @@ impl App {
             self.about_open = false;
         }
     }
+}
+
+/// Shrinks `img` by averaging blocks of pixels until its longest side fits `max`.
+fn fit_texture(img: egui::ColorImage, max: usize) -> egui::ColorImage {
+    let [w, h] = img.size;
+    if w.max(h) <= max {
+        return img;
+    }
+    let k = w.max(h).div_ceil(max);
+    let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
+    let mut px = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for yy in y * k..((y + 1) * k).min(h) {
+                for xx in x * k..((x + 1) * k).min(w) {
+                    let c = img.pixels[yy * w + xx].to_array();
+                    for i in 0..4 {
+                        acc[i] += u32::from(c[i]);
+                    }
+                    n += 1;
+                }
+            }
+            let a = acc.map(|v| (v / n.max(1)) as u8);
+            px.push(egui::Color32::from_rgba_premultiplied(a[0], a[1], a[2], a[3]));
+        }
+    }
+    egui::ColorImage { size: [nw, nh], pixels: px, source_size: egui::vec2(nw as f32, nh as f32) }
 }
 
 /// Orientation to display: the user's (XMP) when set, else the file's.

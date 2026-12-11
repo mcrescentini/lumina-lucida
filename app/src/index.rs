@@ -32,6 +32,12 @@ pub struct Entry {
     pub kinds: String,
     #[serde(default)]
     pub gps: Option<(f64, f64)>,
+    #[serde(default)]
+    pub shutter: String,
+    #[serde(default)]
+    pub aperture: String,
+    #[serde(default)]
+    pub focal: String,
 }
 
 impl Entry {
@@ -43,6 +49,8 @@ impl Entry {
 
 pub fn stamp(item: &Item) -> u64 {
     let mut h = xxhash_rust::xxh3::Xxh3::new();
+    // Bumped when Entry gains fields, so old entries are read again.
+    h.update(b"entry-v2");
     for f in item.files() {
         h.update(f.to_string_lossy().as_bytes());
         if let Ok(m) = std::fs::metadata(&f) {
@@ -84,6 +92,9 @@ pub fn entry_for(item: &Item) -> Entry {
         country: text("country"),
         kinds: item.kinds(),
         gps: gps.map(|g| (g.lat, g.lon)),
+        shutter: v("shutter"),
+        aperture: v("aperture"),
+        focal: v("focal"),
     }
 }
 

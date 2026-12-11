@@ -891,3 +891,35 @@ fn layout_screenshots() {
         h.render().expect("render").save(Path::new(&out).join(format!("{name}.png"))).unwrap();
     }
 }
+
+/// Filter panel facets on the demo folder: values come from the index, choices narrow the view.
+#[test]
+fn facets_narrow_the_view() {
+    let Ok(demo) = std::env::var("LUCIDA_DEMO") else { return };
+    unsafe {
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).wgpu().build_eframe(|cc| crate::app::App::new(cc, Some(std::path::PathBuf::from(&demo))));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < end && h.state_mut().run_action("list", &egui::Context::default()).map(|l| l.lines().count()).unwrap_or(0) < 6 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ctx = egui::Context::default();
+    // Let the background indexing deliver the entries.
+    for _ in 0..200 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let all = h.state_mut().run_action("list", &ctx).unwrap().lines().count();
+    h.state_mut().run_action("facet kind ARW", &ctx).unwrap();
+    let arw = h.state_mut().run_action("list", &ctx).unwrap();
+    assert!(arw.lines().count() < all && arw.lines().all(|l| l.ends_with(".ARW")), "{arw}");
+    h.state_mut().run_action("facet kind RAF", &ctx).unwrap();
+    assert_eq!(h.state_mut().run_action("list", &ctx).unwrap().lines().count(), all, "ARW or RAF = everything");
+    h.state_mut().run_action("facet rating ★★★★★", &ctx).unwrap();
+    let five = h.state_mut().run_action("list", &ctx).unwrap().lines().count();
+    assert!(five >= 1 && five < all);
+    h.state_mut().run_action("facet.clear", &ctx).unwrap();
+    assert_eq!(h.state_mut().run_action("list", &ctx).unwrap().lines().count(), all);
+}

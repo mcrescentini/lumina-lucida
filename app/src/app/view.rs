@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Painter, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::{App, Full, Mode, ov};
 use crate::{paint, theme};
@@ -233,36 +233,6 @@ impl App {
         p.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, tf!("luci {hi:.1}%", "highlights {hi:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
     }
 
-    /// Shooting days with counts; clicking one filters the view (a simple Pan View / calendar).
-    pub(super) fn days_panel(&mut self, ui: &mut Ui) {
-        let mut days: BTreeMap<String, usize> = BTreeMap::new();
-        for d in self.dates.values() {
-            if let Some(day) = d.get(..10) {
-                *days.entry(day.replace(':', "-")).or_default() += 1;
-            }
-        }
-        if days.len() < 2 && self.day_filter.is_none() {
-            return;
-        }
-        ui.add_space(14.0);
-        ui.label(RichText::new(tx!("GIORNI DI SCATTO", "SHOOTING DAYS")).small().color(theme::TEXT_DIM()));
-        let mut pick: Option<Option<String>> = None;
-        if ui.selectable_label(self.day_filter.is_none(), tx!("Tutti", "All")).clicked() {
-            pick = Some(None);
-        }
-        for (day, n) in days.iter().rev() {
-            let on = self.day_filter.as_deref() == Some(day.as_str());
-            if ui.selectable_label(on, format!("{day}   {n}")).clicked() {
-                pick = Some(if on { None } else { Some(day.clone()) });
-            }
-        }
-        if let Some(p) = pick {
-            self.day_filter = p;
-            self.rebuild_view();
-            self.select_only_cursor();
-            self.scroll_grid = true;
-        }
-    }
 }
 
 fn pseudo_random(seed: f64, n: usize) -> usize {
