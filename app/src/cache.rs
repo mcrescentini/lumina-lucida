@@ -9,7 +9,7 @@ use crate::decode::{self, Rgb, ThumbData};
 const MAGIC: &[u8; 4] = b"LTH1";
 
 pub fn default_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("Lucida").join("thumbs"))
+    crate::paths::cache_dir().map(|d| d.join("thumbs"))
 }
 
 pub fn key(path: &Path) -> Option<String> {

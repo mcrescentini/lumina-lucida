@@ -449,7 +449,7 @@ pub fn web_gallery(items: &[Item], dest: &Path, title: &str, mut progress: impl 
         let th = export_item(it, i + 1, &dest.join("thumb"), &small)?;
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let cap = crate::iptc::read_all(it).get("title").map(crate::iptc::to_text).unwrap_or_default();
-        let _ = write!(cells, "<a href=\"img/{}\" data-cap=\"{}\"><img loading=\"lazy\" src=\"thumb/{}\" alt=\"\"></a>\n", name(&big), html(&cap), name(&th));
+        let _ = writeln!(cells, "<a href=\"img/{}\" data-cap=\"{}\"><img loading=\"lazy\" src=\"thumb/{}\" alt=\"\"></a>", name(&big), html(&cap), name(&th));
     }
     let page = format!(
         "<!doctype html><html lang=\"it\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{t}</title>\

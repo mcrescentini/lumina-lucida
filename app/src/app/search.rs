@@ -137,7 +137,7 @@ impl App {
             return;
         }
         ui.add_space(14.0);
-        ui.label(RichText::new("RICERCHE SALVATE").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("RICERCHE SALVATE").small().color(theme::TEXT_DIM()));
         let mut run = None;
         let mut remove = None;
         for (i, s) in self.prefs.saved_searches.iter().enumerate() {
@@ -223,7 +223,7 @@ impl App {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new("Cerca").fill(theme::ACCENT)).clicked() {
+                if ui.add(egui::Button::new("Cerca").fill(theme::ACCENT())).clicked() {
                     go = true;
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.search.save_name).hint_text("nome ricerca").desired_width(150.0));
@@ -232,7 +232,7 @@ impl App {
                 }
             });
             ui.separator();
-            ui.label(RichText::new("LIBRERIE INDICIZZATE").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("LIBRERIE INDICIZZATE").small().color(theme::TEXT_DIM()));
             let mut remove = None;
             for (i, l) in self.prefs.libraries.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -257,12 +257,12 @@ impl App {
                 Some(n) => format!("Indicizzazione in corso: {n} foto…"),
                 None => format!("{index_len} foto nell'indice. Le cartelle aperte vengono indicizzate automaticamente."),
             };
-            ui.label(RichText::new(state).color(theme::TEXT_DIM));
+            ui.label(RichText::new(state).color(theme::TEXT_DIM()));
             ui.separator();
             if let Some(d) = cache::default_dir() {
                 let (size, n) = cache::usage(&d);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Cache miniature: {n} file, {:.1} MB", size as f64 / 1e6)).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(format!("Cache miniature: {n} file, {:.1} MB", size as f64 / 1e6)).color(theme::TEXT_DIM()));
                     if ui.small_button("Svuota").clicked() {
                         clear_cache = true;
                     }

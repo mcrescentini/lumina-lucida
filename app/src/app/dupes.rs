@@ -59,6 +59,7 @@ impl Default for DupesUi {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyse(kind: Kind, items: Vec<Item>, dates: Vec<Option<String>>, threshold: u32, ignore_rotation: bool, gap: i64, two_sets: Option<usize>, tx: &crossbeam_channel::Sender<Msg>, ctx: &egui::Context) {
     let cache = crate::cache::default_dir();
     let n = items.len();
@@ -153,7 +154,7 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(d.rx.is_none(), egui::Button::new("Analizza").fill(theme::ACCENT)).clicked() {
+                if ui.add_enabled(d.rx.is_none(), egui::Button::new("Analizza").fill(theme::ACCENT())).clicked() {
                     start = true;
                 }
                 if ui.add_enabled(!d.results.is_empty(), egui::Button::new("Esporta CSV…")).clicked() {
@@ -164,12 +165,12 @@ impl App {
                 ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
             }
             ui.separator();
-            ui.label(RichText::new(format!("{} gruppi", d.results.len())).color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("{} gruppi", d.results.len())).color(theme::TEXT_DIM()));
             ScrollArea::vertical().show(ui, |ui| {
                 for (gi, g) in d.results.iter().enumerate() {
                     let best = g.files.iter().enumerate().filter_map(|(i, (_, s))| s.map(|s| (i, s))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}.", gi + 1)).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(format!("{}.", gi + 1)).color(theme::TEXT_DIM()));
                         if ui.small_button("Mostra").clicked() {
                             select = Some(g.files.iter().map(|(p, _)| p.clone()).collect());
                         }
@@ -180,7 +181,7 @@ impl App {
                         if let Some(s) = s {
                             t += &format!("   nitidezza {s:.0}");
                         }
-                        let text = if Some(i) == best && g.files.len() > 1 { RichText::new(format!("{t}   ← più nitida")).color(theme::ACCENT) } else { RichText::new(t) };
+                        let text = if Some(i) == best && g.files.len() > 1 { RichText::new(format!("{t}   ← più nitida")).color(theme::ACCENT()) } else { RichText::new(t) };
                         ui.label(text).on_hover_text(p.display().to_string());
                     }
                     ui.add_space(4.0);

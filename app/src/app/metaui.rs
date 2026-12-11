@@ -45,7 +45,7 @@ pub struct MetaUi {
 impl MetaUi {
     pub fn new() -> Self {
         let (tx, rx) = unbounded();
-        let config_dir = dirs::config_dir().map(|d| d.join("Lucida"));
+        let config_dir = crate::paths::config_dir();
         let templates = config_dir.as_ref().map(|d| iptc::load_templates(&d.join("templates.json"))).unwrap_or_default();
         let codes = config_dir.as_ref().map(|d| Codes::load(&d.join("codes.txt"))).unwrap_or_default();
         Self {
@@ -209,10 +209,10 @@ impl App {
                 if f.group != group {
                     group = f.group;
                     ui.add_space(6.0);
-                    ui.label(RichText::new(group.to_uppercase()).small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new(group.to_uppercase()).small().color(theme::TEXT_DIM()));
                 }
                 let dirty = self.metaui.dirty.contains(f.id);
-                ui.label(RichText::new(f.label).color(if dirty { theme::ACCENT } else { theme::TEXT_DIM }));
+                ui.label(RichText::new(f.label).color(if dirty { theme::ACCENT() } else { theme::TEXT_DIM() }));
                 let text = self.metaui.text.entry(f.id).or_default();
                 let edit = if f.multiline { egui::TextEdit::multiline(text).desired_rows(3) } else { egui::TextEdit::singleline(text) };
                 let resp = ui.add(edit.desired_width(f32::INFINITY));
@@ -226,7 +226,7 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let label = if n > 1 { format!("Applica a {n} foto") } else { "Applica".to_string() };
-                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(label).fill(theme::ACCENT)).on_hover_text("Cmd/Ctrl+Invio").clicked() {
+                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(label).fill(theme::ACCENT())).on_hover_text("Cmd/Ctrl+Invio").clicked() {
                     apply = true;
                 }
                 if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new("Annulla modifiche")).clicked() {
@@ -234,7 +234,7 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Modelli…").clicked() {
@@ -248,7 +248,7 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new("CODE REPLACEMENT").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("CODE REPLACEMENT").small().color(theme::TEXT_DIM()));
             let path = self.metaui.codes.path.clone();
             ui.label(format!("{} codici · scrivi \\codice\\ nei campi", self.metaui.codes.len()));
             ui.horizontal(|ui| {
@@ -295,14 +295,14 @@ impl App {
         let n = self.edit_targets().len();
         let mut edits: Vec<Edit> = Vec::new();
         ui.add_space(6.0);
-        ui.label(RichText::new("KEYWORD DELLA FOTO").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("KEYWORD DELLA FOTO").small().color(theme::TEXT_DIM()));
         ui.horizontal_wrapped(|ui| {
             if flat.is_empty() {
-                ui.label(RichText::new("Nessuna keyword").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Nessuna keyword").color(theme::TEXT_DIM()));
             }
             for k in &flat {
                 let full = hier.iter().find(|h| h.rsplit('|').next() == Some(k.as_str()));
-                let b = ui.add(egui::Button::new(format!("{k}  ×")).fill(theme::CELL_SELECTED));
+                let b = ui.add(egui::Button::new(format!("{k}  ×")).fill(theme::CELL_SELECTED()));
                 let b = match full {
                     Some(h) => b.on_hover_text(h.replace('|', " › ")),
                     None => b,
@@ -313,7 +313,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new(if n > 1 { format!("AGGIUNGI A {n} FOTO") } else { "AGGIUNGI".into() }).small().color(theme::TEXT_DIM));
+        ui.label(RichText::new(if n > 1 { format!("AGGIUNGI A {n} FOTO") } else { "AGGIUNGI".into() }).small().color(theme::TEXT_DIM()));
         let resp = ui.add(egui::TextEdit::singleline(&mut self.metaui.kw_input).hint_text("mare, estate, Luoghi|Italia|Roma").desired_width(f32::INFINITY));
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.metaui.kw_input.trim().is_empty() {
             let text = self.metaui.codes.expand(&std::mem::take(&mut self.metaui.kw_input));
@@ -324,10 +324,10 @@ impl App {
             self.prefs.recent_keywords.truncate(60);
             edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text });
         }
-        ui.label(RichText::new("Invio per aggiungere · A|B|C crea una keyword gerarchica").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("Invio per aggiungere · A|B|C crea una keyword gerarchica").small().color(theme::TEXT_DIM()));
         if !self.prefs.recent_keywords.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("RECENTI").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("RECENTI").small().color(theme::TEXT_DIM()));
             ui.horizontal_wrapped(|ui| {
                 for k in self.prefs.recent_keywords.clone() {
                     let leaf = k.rsplit('|').next().unwrap_or(&k).to_string();
@@ -378,7 +378,7 @@ impl App {
                     save = true;
                 }
             });
-            ui.label(RichText::new("\"Nuovo\" parte dai campi compilati della foto corrente.").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("\"Nuovo\" parte dai campi compilati della foto corrente.").small().color(theme::TEXT_DIM()));
             ui.separator();
             let sel = self.metaui.tpl_selected;
             let Some(t) = self.metaui.templates.get_mut(sel) else {
@@ -419,10 +419,10 @@ impl App {
             });
             ui.separator();
             let n = self.selection.len().max(1);
-            if ui.add(egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT)).clicked() {
+            if ui.add(egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT())).clicked() {
                 apply = Some(t.edits.clone());
             }
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
         });
         if save && let Err(e) = self.metaui.save_templates() {
             self.status = format!("Modelli non salvati: {e}");

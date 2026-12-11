@@ -263,6 +263,13 @@ impl App {
             }
         });
         ui.menu_button("Vista", |ui| {
+            if ui.checkbox(&mut self.prefs.light_theme, "Tema chiaro").changed() {
+                theme::apply_theme(ui.ctx(), self.prefs.light_theme);
+            }
+            if ui.button("Informazioni su Lucida").clicked() {
+                self.about_open = true;
+            }
+            ui.separator();
             ui.checkbox(&mut self.loupe, "Lente 100%   L");
             ui.checkbox(&mut self.show_clip, "Luci/ombre bruciate   J");
             ui.checkbox(&mut self.show_peak, "Focus peaking   P");
@@ -348,7 +355,7 @@ impl App {
 
     pub(super) fn sort_manager(&mut self, ui: &mut Ui) {
         ui.add_space(14.0);
-        ui.label(RichText::new("SMISTAMENTO").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("SMISTAMENTO").small().color(theme::TEXT_DIM()));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.prefs.sort_copy, true, "Copia");
             ui.selectable_value(&mut self.prefs.sort_copy, false, "Sposta");
@@ -406,7 +413,7 @@ impl App {
         egui::Window::new("Rinomina").open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.label(format!("{} foto (RAW, JPEG e XMP di ogni foto vengono rinominati insieme)", items.len()));
             let changed = ui.add(egui::TextEdit::singleline(&mut self.files.rename_tpl).desired_width(f32::INFINITY)).changed();
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
             if changed || self.files.rename_preview.is_empty() {
                 self.files.rename_preview = items
                     .iter()
@@ -418,16 +425,16 @@ impl App {
             ui.separator();
             egui::Grid::new("rename-preview").num_columns(2).show(ui, |ui| {
                 for (a, b) in &self.files.rename_preview {
-                    ui.label(RichText::new(a).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(a).color(theme::TEXT_DIM()));
                     ui.label(b);
                     ui.end_row();
                 }
             });
             if items.len() > 12 {
-                ui.label(RichText::new(format!("… e altre {}", items.len() - 12)).color(theme::TEXT_DIM));
+                ui.label(RichText::new(format!("… e altre {}", items.len() - 12)).color(theme::TEXT_DIM()));
             }
             ui.separator();
-            if ui.add(egui::Button::new("Rinomina").fill(theme::ACCENT)).clicked() {
+            if ui.add(egui::Button::new("Rinomina").fill(theme::ACCENT())).clicked() {
                 apply = true;
             }
         });
@@ -511,9 +518,9 @@ impl App {
         egui::Window::new("Importa da scheda").open(&mut open).default_width(560.0).show(ctx, |ui| {
             let busy = self.files.ingest_rx.is_some();
             let f = &mut self.files;
-            ui.label(RichText::new("SORGENTI").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("SORGENTI").small().color(theme::TEXT_DIM()));
             if f.sources.is_empty() {
-                ui.label(RichText::new("Nessuna scheda con cartella DCIM trovata").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Nessuna scheda con cartella DCIM trovata").color(theme::TEXT_DIM()));
             }
             for (p, on) in &mut f.sources {
                 ui.checkbox(on, p.display().to_string());
@@ -565,7 +572,7 @@ impl App {
                 ui.end_row();
             });
             ui.checkbox(&mut f.only_new, "Solo foto non ancora importate");
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
             ui.separator();
             if let Some((done, total, name)) = &f.progress {
                 ui.add(egui::ProgressBar::new(if *total == 0 { 0.0 } else { *done as f32 / *total as f32 }).text(format!("{done}/{total}  {name}")));
@@ -579,7 +586,7 @@ impl App {
                 }
             }
             let ready = !busy && !f.dest.trim().is_empty() && f.sources.iter().any(|(_, on)| *on);
-            if ui.add_enabled(ready, egui::Button::new("Importa").fill(theme::ACCENT)).clicked() {
+            if ui.add_enabled(ready, egui::Button::new("Importa").fill(theme::ACCENT())).clicked() {
                 start = true;
             }
         });
@@ -593,7 +600,7 @@ impl App {
                 backup: Some(f.backup.trim()).filter(|b| !b.is_empty()).map(PathBuf::from),
                 only_new: f.only_new,
                 template: f.template.and_then(|i| self.metaui.templates.get(i)).map(|t| t.edits.clone()).unwrap_or_default(),
-                log_path: dirs::config_dir().map(|d| d.join("Lucida").join("ingest-log.txt")),
+                log_path: crate::paths::config_dir().map(|d| d.join("ingest-log.txt")),
             };
             self.prefs.ingest_dest = f.dest.clone();
             self.prefs.ingest_subfolder = f.subfolder.clone();
@@ -624,7 +631,7 @@ impl App {
             for (i, e) in self.prefs.editors.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&e.name).strong());
-                    ui.label(RichText::new(&e.program).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(&e.program).color(theme::TEXT_DIM()));
                     if ui.small_button("×").clicked() {
                         remove = Some(i);
                     }
@@ -658,7 +665,7 @@ impl App {
             if ui.add_enabled(!ne.name.is_empty() && !ne.program.is_empty(), egui::Button::new("Aggiungi")).clicked() {
                 self.prefs.editors.push(std::mem::take(ne));
             }
-            ui.label(RichText::new("Le foto RAW vengono aperte come RAW; le altre come file immagine.").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Le foto RAW vengono aperte come RAW; le altre come file immagine.").small().color(theme::TEXT_DIM()));
         });
         if !open {
             self.files.editors_open = false;

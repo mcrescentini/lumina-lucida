@@ -123,7 +123,7 @@ impl App {
         {
             ui.label(RichText::new(format!("{:.5}, {:.5}{}", g.lat, g.lon, g.dir.map(|d| format!("  ·  direzione {d:.0}°")).unwrap_or_default())).small());
         } else {
-            ui.label(RichText::new("Foto senza posizione · clic destro sulla mappa per geotaggare").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Foto senza posizione · clic destro sulla mappa per geotaggare").small().color(theme::TEXT_DIM()));
         }
         let h = (ui.available_height() - 120.0).max(200.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
@@ -165,13 +165,13 @@ impl App {
             let is_cur = Some(idx) == cur;
             if is_cur {
                 if let Some(d) = g.dir {
-                    let a = (d as f32 - 90.0).to_radians();
-                    painter.line_segment([p, p + vec2(a.cos(), a.sin()) * 26.0], Stroke::new(2.5, theme::ACCENT));
+                    let a = (d - 90.0).to_radians();
+                    painter.line_segment([p, p + vec2(a.cos(), a.sin()) * 26.0], Stroke::new(2.5, theme::ACCENT()));
                 }
-                painter.circle(p, 7.0, theme::ACCENT, Stroke::new(2.0, Color32::WHITE));
+                painter.circle(p, 7.0, theme::ACCENT(), Stroke::new(2.0, Color32::WHITE));
             } else {
                 let sel = self.selection.contains(&idx);
-                painter.circle(p, 4.5, if sel { theme::STAR } else { Color32::from_rgb(230, 80, 60) }, Stroke::new(1.0, Color32::WHITE));
+                painter.circle(p, 4.5, if sel { theme::STAR() } else { Color32::from_rgb(230, 80, 60) }, Stroke::new(1.0, Color32::WHITE));
             }
             if let Some(pp) = pointer {
                 let d = pp.distance(p);
@@ -233,7 +233,7 @@ impl App {
             }
         });
         if let Some(e) = &self.map.last_error {
-            ui.label(RichText::new(format!("Mappa non disponibile: {e}")).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(format!("Mappa non disponibile: {e}")).small().color(theme::TEXT_DIM()));
         }
         if let Some(rx) = &self.map.geocode_rx {
             while let Ok(msg) = rx.try_recv() {
@@ -310,10 +310,10 @@ impl App {
                 }
             });
             ui.add(egui::Slider::new(&mut self.map.gpx_offset_h, -14.0..=14.0).step_by(0.5).text("ore: orologio fotocamera rispetto a UTC"));
-            ui.label(RichText::new("Esempio: fotocamera regolata sull'ora italiana estiva = +2").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Esempio: fotocamera regolata sull'ora italiana estiva = +2").small().color(theme::TEXT_DIM()));
             ui.add(egui::Slider::new(&mut self.map.gpx_gap_min, 1.0..=60.0).text("minuti massimi tra due punti"));
             let n = self.edit_targets().len();
-            if ui.add_enabled(self.map.gpx_path.is_some(), egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT)).clicked() {
+            if ui.add_enabled(self.map.gpx_path.is_some(), egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT())).clicked() {
                 apply = true;
             }
         });
@@ -368,9 +368,9 @@ impl App {
             if let Some(d) = &first {
                 ui.label(format!("{d}  →  {}", shifted(d, delta).unwrap_or_default()));
             }
-            ui.label(RichText::new("Scrive l'XMP (sidecar o JPEG) e aggiorna anche l'EXIF dei JPEG.").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("Scrive l'XMP (sidecar o JPEG) e aggiorna anche l'EXIF dei JPEG.").small().color(theme::TEXT_DIM()));
             ui.horizontal(|ui| {
-                if ui.add_enabled(delta != 0, egui::Button::new("Applica").fill(theme::ACCENT)).clicked() {
+                if ui.add_enabled(delta != 0, egui::Button::new("Applica").fill(theme::ACCENT())).clicked() {
                     apply = true;
                 }
                 if ui.button("Data di scatto → data del file").clicked() {

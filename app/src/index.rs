@@ -97,7 +97,7 @@ fn err(e: impl std::fmt::Display) -> String {
 
 impl Index {
     pub fn default_path() -> Option<PathBuf> {
-        dirs::data_dir().map(|d| d.join("Lucida").join("index.redb"))
+        crate::paths::data_dir().map(|d| d.join("index.redb"))
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {

@@ -55,6 +55,7 @@ struct Prefs {
     libraries: Vec<PathBuf>,
     saved_searches: Vec<crate::index::SavedSearch>,
     export: crate::output::ExportOptions,
+    light_theme: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +124,7 @@ impl Default for Prefs {
             libraries: Vec::new(),
             saved_searches: Vec::new(),
             export: crate::output::ExportOptions::default(),
+            light_theme: false,
         }
     }
 }
@@ -201,6 +203,7 @@ pub struct App {
     auto: auto::AutoUi,
     remote_rx: Option<crossbeam_channel::Receiver<crate::remote::Request>>,
     script_selecting: bool,
+    about_open: bool,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -226,8 +229,8 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
-        theme::apply(&cc.egui_ctx);
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        theme::apply_theme(&cc.egui_ctx, prefs.light_theme);
         let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -269,6 +272,7 @@ impl App {
             auto: auto::AutoUi::default(),
             remote_rx: crate::remote::serve(cc.egui_ctx.clone()),
             script_selecting: false,
+            about_open: false,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -969,9 +973,9 @@ impl App {
             if loading > 0 {
                 s += &format!(" · caricamento {loading}");
             }
-            ui.label(egui::RichText::new(s).color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new(s).color(theme::TEXT_DIM()));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(egui::RichText::new(&self.status).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(&self.status).color(theme::TEXT_DIM()));
             });
         });
     }
@@ -983,7 +987,7 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(6.0);
             if let Some(folder) = self.folder.clone() {
-                ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM()));
                 let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
                 ui.label(egui::RichText::new(name).strong()).on_hover_text(folder.display().to_string());
                 if let Some(parent) = folder.parent()
@@ -1000,13 +1004,13 @@ impl App {
                 ui.add_space(14.0);
             }
             if let Some(c) = &self.collection {
-                ui.label(egui::RichText::new("COLLEZIONE").small().color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("COLLEZIONE").small().color(theme::TEXT_DIM()));
                 ui.label(egui::RichText::new(c).strong());
                 ui.add_space(14.0);
             }
             self.saved_searches_panel(ui);
             ui.add_space(14.0);
-            ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM()));
             for r in &self.prefs.recent {
                 let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
                 let current = self.folder.as_ref() == Some(r);
@@ -1043,7 +1047,7 @@ impl App {
     fn info_panel(&mut self, ui: &mut Ui) {
         let Some(idx) = self.current() else {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Nessuna foto selezionata").color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("Nessuna foto selezionata").color(theme::TEXT_DIM()));
             return;
         };
         let item = self.items[idx].clone();
@@ -1052,11 +1056,11 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(&item.name).strong().size(14.0));
-            ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM()));
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("VALUTAZIONE").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("VALUTAZIONE").small().color(theme::TEXT_DIM()));
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            let stars = paint::stars(ui.painter(), rect.left_center() + vec2(2.0, 0.0), 8.0, meta.rating.max(0), theme::STAR, theme::TEXT_DIM, true);
+            let stars = paint::stars(ui.painter(), rect.left_center() + vec2(2.0, 0.0), 8.0, meta.rating.max(0), theme::STAR(), theme::TEXT_DIM(), true);
             if meta.rating < 0 {
                 ui.painter().text(pos2(stars[4].right() + 12.0, rect.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(12.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
             }
@@ -1077,12 +1081,12 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("ETICHETTA").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("ETICHETTA").small().color(theme::TEXT_DIM()));
             ui.horizontal_wrapped(|ui| {
                 for l in Label::ALL {
                     let on = meta.label == Some(l);
-                    let text = egui::RichText::new(l.italian()).color(if on { Color32::BLACK } else { theme::TEXT });
-                    let b = egui::Button::new(text).fill(if on { l.color() } else { theme::FIELD }).stroke(Stroke::new(1.0, l.color()));
+                    let text = egui::RichText::new(l.italian()).color(if on { Color32::BLACK } else { theme::TEXT() });
+                    let b = egui::Button::new(text).fill(if on { l.color() } else { theme::FIELD() }).stroke(Stroke::new(1.0, l.color()));
                     if ui.add(b).clicked() {
                         action = Some(Change { label: Some(if on { None } else { Some(l) }), ..Default::default() });
                     }
@@ -1090,29 +1094,29 @@ impl App {
             });
             ui.add_space(10.0);
             if let Some(full) = self.fulls.get(&idx) {
-                ui.label(egui::RichText::new("ISTOGRAMMA").small().color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new("ISTOGRAMMA").small().color(theme::TEXT_DIM()));
                 self.histogram_widget(ui, full);
                 ui.add_space(8.0);
             }
-            ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM()));
             egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 if let Some(full) = self.fulls.get(&idx) {
                     let d = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
-                    ui.label(egui::RichText::new("Pixel").color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new("Pixel").color(theme::TEXT_DIM()));
                     ui.label(format!("{:.0} × {:.0}", d.x, d.y));
                     ui.end_row();
-                    ui.label(egui::RichText::new("Sorgente").color(theme::TEXT_DIM));
+                    ui.label(egui::RichText::new("Sorgente").color(theme::TEXT_DIM()));
                     ui.label(&full.source);
                     ui.end_row();
                     for (k, v) in &full.exif {
-                        ui.label(egui::RichText::new(k).color(theme::TEXT_DIM));
+                        ui.label(egui::RichText::new(k).color(theme::TEXT_DIM()));
                         ui.label(v);
                         ui.end_row();
                     }
                 }
             });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM));
+            ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM()));
             ui.add(egui::Label::new(item.dir.display().to_string()).wrap());
             if let Some(err) = self.failed.get(&idx) {
                 ui.add_space(8.0);
@@ -1209,15 +1213,15 @@ impl App {
         let p = ui.painter();
         let selected = self.selection.contains(&idx);
         let bg = if selected {
-            theme::CELL_SELECTED
+            theme::CELL_SELECTED()
         } else if hovered {
-            theme::FIELD.gamma_multiply(1.4)
+            theme::FIELD().gamma_multiply(1.4)
         } else {
-            theme::CELL
+            theme::CELL()
         };
         p.rect_filled(rect, CornerRadius::same(6), bg);
         if is_cursor {
-            p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, theme::ACCENT()), StrokeKind::Inside);
         }
         let side = rect.width();
         let img_area = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(side - 12.0, side - 12.0));
@@ -1226,9 +1230,9 @@ impl App {
             let r = paint::fit_rect(img_area, paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
             paint::image(p, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if self.failed.contains_key(&idx) {
-            p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM);
+            p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM());
         } else {
-            p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD);
+            p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD());
         }
         if item.raw.is_some() && item.jpeg.is_some() {
             let badge = Rect::from_min_size(img_area.min + vec2(4.0, 4.0), vec2(56.0, 15.0));
@@ -1237,19 +1241,19 @@ impl App {
         }
         let meta = self.metas.get(&idx).copied().unwrap_or_default();
         let text_y = img_area.bottom() + 4.0;
-        paint::text_clipped(p, pos2(rect.center().x, text_y), &item.name, 11.0, theme::TEXT, side - 12.0, true);
+        paint::text_clipped(p, pos2(rect.center().x, text_y), &item.name, 11.0, theme::TEXT(), side - 12.0, true);
         let row_y = text_y + 21.0;
         if meta.rating < 0 {
             p.text(pos2(rect.left() + 8.0, row_y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(10.5), Color32::from_rgb(0xE5, 0x48, 0x4D));
         } else if meta.rating > 0 {
-            paint::stars(p, pos2(rect.left() + 8.0, row_y), 4.5, meta.rating, theme::STAR, theme::TEXT_DIM, false);
+            paint::stars(p, pos2(rect.left() + 8.0, row_y), 4.5, meta.rating, theme::STAR(), theme::TEXT_DIM(), false);
         }
         if let Some(l) = meta.label {
             p.circle_filled(pos2(rect.right() - 12.0, row_y), 5.0, l.color());
         }
         if meta.tagged {
             let r = Rect::from_center_size(pos2(rect.right() - 28.0, row_y), vec2(9.0, 9.0));
-            p.rect_filled(r, CornerRadius::same(2), theme::ACCENT);
+            p.rect_filled(r, CornerRadius::same(2), theme::ACCENT());
             p.line_segment([r.left_center() + vec2(1.5, 0.0), r.center_bottom() + vec2(0.0, -2.0)], Stroke::new(1.5, Color32::WHITE));
             p.line_segment([r.center_bottom() + vec2(0.0, -2.0), r.right_top() + vec2(-1.5, 2.0)], Stroke::new(1.5, Color32::WHITE));
         }
@@ -1264,7 +1268,7 @@ impl App {
             "Nessuna foto corrisponde al filtro"
         };
         let rect = ui.max_rect();
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), theme::TEXT_DIM);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), theme::TEXT_DIM());
         if self.folder.is_none() {
             let b = Rect::from_center_size(rect.center() + vec2(0.0, 40.0), vec2(170.0, 30.0));
             if ui.put(b, egui::Button::new("Apri cartella…")).clicked() {
@@ -1335,7 +1339,7 @@ impl App {
             let r = paint::fit_rect(rect.shrink(16.0), paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
             paint::image(&painter, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if let Some(err) = self.failed.get(&idx) {
-            painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), theme::TEXT_DIM);
+            painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), theme::TEXT_DIM());
         }
         if !self.fulls.contains_key(&idx) && !self.failed.contains_key(&idx) {
             egui::Spinner::new().size(22.0).paint_at(ui, Rect::from_center_size(rect.right_top() + vec2(-24.0, 24.0), Vec2::splat(22.0)));
@@ -1359,7 +1363,7 @@ impl App {
         if meta.rating < 0 {
             painter.text(pos2(sx, bg.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(11.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
         } else {
-            paint::stars(painter, pos2(sx, bg.center().y), 5.0, meta.rating, theme::STAR, Color32::from_white_alpha(70), true);
+            paint::stars(painter, pos2(sx, bg.center().y), 5.0, meta.rating, theme::STAR(), Color32::from_white_alpha(70), true);
         }
         if let Some(l) = meta.label {
             painter.circle_filled(pos2(bg.right() - 10.0, bg.center().y), 5.0, l.color());
@@ -1386,7 +1390,7 @@ impl App {
                     self.want_thumb(idx);
                     let p = ui.painter();
                     let selected = self.selection.contains(&idx);
-                    p.rect_filled(rect, CornerRadius::same(4), if selected { theme::CELL_SELECTED } else { theme::CELL });
+                    p.rect_filled(rect, CornerRadius::same(4), if selected { theme::CELL_SELECTED() } else { theme::CELL() });
                     if let Some(t) = self.thumbs.get(&idx) {
                         let r = paint::fit_rect(rect.shrink(3.0), paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
                         paint::image(p, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
@@ -1395,7 +1399,7 @@ impl App {
                         p.circle_filled(rect.right_bottom() + vec2(-7.0, -7.0), 4.0, l.color());
                     }
                     if pos == self.cursor {
-                        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, theme::ACCENT()), StrokeKind::Inside);
                     }
                     if resp.clicked() {
                         clicked = Some(pos);
@@ -1407,6 +1411,31 @@ impl App {
             let shift = ui.input(|i| i.modifiers.shift);
             self.move_cursor(pos as isize, shift);
             self.scroll_strip = false;
+        }
+    }
+}
+
+impl App {
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Informazioni su Lucida").open(&mut open).collapsible(false).default_width(440.0).show(ctx, |ui| {
+            ui.heading(format!("Lucida {}", env!("CARGO_PKG_VERSION")));
+            ui.label("Visualizzatore, selezione e metadati per JPEG e RAW. Interamente in Rust.");
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Licenza: MIT OR Apache-2.0").strong());
+            ui.label("Contiene codice di PhotoSplice (decoder RAW, gestione colore, codec) — MIT OR Apache-2.0.");
+            ui.label("Funzioni ispirate a Geeqie (GPL-2.0; nessun codice copiato), Photo Mechanic e Adobe Bridge.");
+            ui.label("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.");
+            ui.label("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.");
+            ui.add_space(6.0);
+            let mode = if crate::paths::is_portable() { "portabile" } else { "standard" };
+            ui.label(egui::RichText::new(format!("Modalità {mode} · impostazioni in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
+        });
+        if !open {
+            self.about_open = false;
         }
     }
 }
@@ -1436,23 +1465,24 @@ impl eframe::App for App {
         self.palette_window(&ctx);
         self.scripts_window(&ctx);
         self.hot_folder_tick(&ctx);
+        self.about_window(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
         if chrome {
-            egui::Panel::top("top").frame(bar(theme::CHROME)).show(ui, |ui| self.top_bar(ui));
-            egui::Panel::bottom("status").frame(bar(theme::CHROME)).show(ui, |ui| self.status_bar(ui));
+            egui::Panel::top("top").frame(bar(theme::CHROME())).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::bottom("status").frame(bar(theme::CHROME())).show(ui, |ui| self.status_bar(ui));
             if self.prefs.show_folders {
-                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL)).show(ui, |ui| self.left_panel(ui));
+                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL())).show(ui, |ui| self.left_panel(ui));
             }
             if self.prefs.show_info {
-                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL)).show(ui, |ui| self.right_panel(ui));
+                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL())).show(ui, |ui| self.right_panel(ui));
             }
             if self.mode != Mode::Grid && !self.view.is_empty() {
-                egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL)).show(ui, |ui| self.filmstrip(ui));
+                egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL())).show(ui, |ui| self.filmstrip(ui));
             }
         }
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS).inner_margin(Margin::same(if self.mode == Mode::Grid { 4 } else { 0 }))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS()).inner_margin(Margin::same(if self.mode == Mode::Grid { 4 } else { 0 }))).show(ui, |ui| {
             match self.mode {
                 Mode::Grid => self.grid(ui),
                 Mode::Viewer => self.viewer(ui),

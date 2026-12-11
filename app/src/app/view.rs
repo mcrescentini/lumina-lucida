@@ -50,7 +50,7 @@ impl App {
         );
         painter.rect_filled(frame.expand(3.0), CornerRadius::same(8), Color32::from_black_alpha(220));
         paint::image_part(painter, tex.id(), inner, o, clamped, Color32::WHITE);
-        painter.rect_stroke(frame.expand(3.0), CornerRadius::same(8), Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+        painter.rect_stroke(frame.expand(3.0), CornerRadius::same(8), Stroke::new(1.5, theme::ACCENT()), StrokeKind::Outside);
     }
 
     /// Up to four photos: the selection, or the current photo and the next one.
@@ -80,7 +80,7 @@ impl App {
             let cell = Rect::from_min_size(area.min + vec2((n % cols) as f32 * cell_size.x, (n / cols) as f32 * cell_size.y), cell_size).shrink(3.0);
             let resp = ui.interact(cell, ui.id().with(("cmp", n)), Sense::click_and_drag());
             let painter = ui.painter_at(cell);
-            painter.rect_filled(cell, CornerRadius::same(4), theme::CANVAS);
+            painter.rect_filled(cell, CornerRadius::same(4), theme::CANVAS());
             if let Some(full) = self.fulls.get(&idx) {
                 let disp = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
                 let fit = (cell.width() / disp.x).min(cell.height() / disp.y);
@@ -114,7 +114,7 @@ impl App {
                 painter.circle_filled(pos2(bg.right() + 10.0, bg.center().y), 5.0, l.color());
             }
             if Some(idx) == cur {
-                painter.rect_stroke(cell, CornerRadius::same(4), Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+                painter.rect_stroke(cell, CornerRadius::same(4), Stroke::new(2.0, theme::ACCENT()), StrokeKind::Inside);
             }
         }
         if toggle {
@@ -185,10 +185,11 @@ impl App {
             .replace("{rating}", &if m.rating > 0 { "★".repeat(m.rating as usize) } else { String::new() })
     }
 
+    #[allow(clippy::needless_range_loop)]
     pub(super) fn histogram_widget(&self, ui: &mut Ui, full: &Full) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 90.0), Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, CornerRadius::same(4), theme::CANVAS);
+        p.rect_filled(rect, CornerRadius::same(4), theme::CANVAS());
         let h = &full.hist;
         let max = h[..3].iter().flat_map(|c| c[1..255].iter()).copied().max().unwrap_or(1).max(1) as f32;
         for (c, color) in [(0usize, Color32::from_rgba_unmultiplied(255, 70, 70, 110)), (1, Color32::from_rgba_unmultiplied(70, 220, 90, 110)), (2, Color32::from_rgba_unmultiplied(80, 140, 255, 110))] {
@@ -210,8 +211,8 @@ impl App {
         let total: u32 = h[3].iter().sum::<u32>().max(1);
         let hi = h[3][250..].iter().sum::<u32>() as f32 / total as f32 * 100.0;
         let lo = h[3][..6].iter().sum::<u32>() as f32 / total as f32 * 100.0;
-        p.text(rect.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, format!("ombre {lo:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM);
-        p.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, format!("luci {hi:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM);
+        p.text(rect.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, format!("ombre {lo:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
+        p.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, format!("luci {hi:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
     }
 
     /// Shooting days with counts; clicking one filters the view (a simple Pan View / calendar).
@@ -226,7 +227,7 @@ impl App {
             return;
         }
         ui.add_space(14.0);
-        ui.label(RichText::new("GIORNI DI SCATTO").small().color(theme::TEXT_DIM));
+        ui.label(RichText::new("GIORNI DI SCATTO").small().color(theme::TEXT_DIM()));
         let mut pick: Option<Option<String>> = None;
         if ui.selectable_label(self.day_filter.is_none(), "Tutti").clicked() {
             pick = Some(None);

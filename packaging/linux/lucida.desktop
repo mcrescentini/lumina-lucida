@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lucida
+GenericName=Photo viewer and culler
+Comment=Fast viewer, culling and metadata for JPEG and RAW
+Exec=lucida %F
+Icon=lucida
+Terminal=false
+Categories=Graphics;Photography;Viewer;
+MimeType=image/jpeg;image/png;image/tiff;image/webp;image/heic;image/x-sony-arw;image/x-fuji-raf;image/x-canon-cr2;image/x-canon-cr3;image/x-nikon-nef;image/x-adobe-dng;inode/directory;

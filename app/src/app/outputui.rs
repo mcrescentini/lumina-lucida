@@ -178,10 +178,10 @@ impl App {
                         ui.label("Titolo");
                         ui.text_edit_singleline(&mut self.output.gallery_title);
                     });
-                    ui.label(RichText::new("Crea index.html con miniature, immagini da 2048 px e visore da tastiera.").small().color(theme::TEXT_DIM));
+                    ui.label(RichText::new("Crea index.html con miniature, immagini da 2048 px e visore da tastiera.").small().color(theme::TEXT_DIM()));
                 }
             }
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM));
+            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
             ui.separator();
             if let Some((a, b)) = self.output.progress {
                 ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
@@ -199,7 +199,7 @@ impl App {
                 Task::Sheet => "Crea PDF…",
                 Task::Gallery => "Crea galleria in…",
             };
-            if ui.add_enabled(self.output.rx.is_none() && n > 0, egui::Button::new(label).fill(theme::ACCENT)).clicked() {
+            if ui.add_enabled(self.output.rx.is_none() && n > 0, egui::Button::new(label).fill(theme::ACCENT())).clicked() {
                 start = true;
             }
         });

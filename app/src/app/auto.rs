@@ -80,7 +80,7 @@ pub struct AutoUi {
 }
 
 fn scripts_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Lucida").join("scripts"))
+    crate::paths::config_dir().map(|d| d.join("scripts"))
 }
 
 impl App {
@@ -240,7 +240,7 @@ impl App {
                         if ui.selectable_label(false, *label).clicked() {
                             run = Some(id.to_string());
                         }
-                        ui.label(RichText::new(*id).small().color(theme::TEXT_DIM));
+                        ui.label(RichText::new(*id).small().color(theme::TEXT_DIM()));
                     });
                 }
             });
@@ -269,7 +269,7 @@ impl App {
             let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rhai")).collect();
             files.sort();
             if files.is_empty() {
-                ui.label(RichText::new("Nessuno script. \"Crea esempio\" ne prepara uno da modificare.").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Nessuno script. \"Crea esempio\" ne prepara uno da modificare.").color(theme::TEXT_DIM()));
             }
             for f in &files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -290,7 +290,7 @@ impl App {
                     super::metaui::open_in_os(dir);
                 }
             });
-            ui.label(RichText::new("API: items(), current(), selection(), action(\"…\"), select(path), log(testo). Le azioni sono quelle della palette (Cmd/Ctrl+K).").small().color(theme::TEXT_DIM));
+            ui.label(RichText::new("API: items(), current(), selection(), action(\"…\"), select(path), log(testo). Le azioni sono quelle della palette (Cmd/Ctrl+K).").small().color(theme::TEXT_DIM()));
             for l in &self.auto.script_log {
                 ui.label(l);
             }

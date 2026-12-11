@@ -24,7 +24,7 @@ pub struct Request {
 }
 
 fn endpoint_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("Lucida").join("remote.json"))
+    crate::paths::config_dir().map(|d| d.join("remote.json"))
 }
 
 fn token() -> String {

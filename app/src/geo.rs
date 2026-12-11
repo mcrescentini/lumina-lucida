@@ -164,7 +164,7 @@ pub fn from_world(x: f64, y: f64, zoom: f64) -> (f64, f64) {
 }
 
 pub fn tile_cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("Lucida").join("tiles"))
+    crate::paths::cache_dir().map(|d| d.join("tiles"))
 }
 
 const USER_AGENT: &str = "Lucida/0.1 (photo viewer; https://github.com/)";

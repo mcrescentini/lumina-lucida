@@ -35,6 +35,7 @@ pub struct Field {
     pub multiline: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn f(id: &'static str, label: &'static str, group: &'static str, ns: &'static str, prefix: &'static str, name: &'static str, shape: Shape, multiline: bool) -> Field {
     Field { id, label, group, prop: Prop { ns, prefix, name }, shape, multiline }
 }

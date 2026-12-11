@@ -15,6 +15,7 @@ mod loader;
 mod meta;
 mod output;
 mod paint;
+mod paths;
 mod remote;
 mod script;
 mod similar;
@@ -32,8 +33,19 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     let start: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    let icon = image::load_from_memory(include_bytes!("../../assets/icon-256.png")).ok().map(|i| {
+        let i = i.to_rgba8();
+        let (width, height) = i.dimensions();
+        std::sync::Arc::new(egui::IconData { rgba: i.into_raw(), width, height })
+    });
+    let mut viewport = egui::ViewportBuilder::default();
+    if let Some(i) = icon {
+        viewport = viewport.with_icon(i);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        // Portable mode keeps the window/UI state next to the executable too.
+        persistence_path: paths::is_portable().then(|| paths::config_dir().map(|d| d.join("app.ron"))).flatten(),
+        viewport: viewport
             .with_title("Lucida")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([800.0, 500.0])

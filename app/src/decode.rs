@@ -1,3 +1,4 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
 //! Image decoding: picks the fastest source (camera JPEG, RAW embedded preview, other decoder),
 //! decodes on the CPU with SIMD and scales to the requested level of detail.
 
@@ -52,9 +53,10 @@ pub struct FullData {
 /// Longest side of the analysis overlays.
 const OVERLAY_PX: u32 = 1600;
 
+
 fn histogram(rgb: &Rgb) -> Box<[[u32; 256]; 4]> {
     let mut h = Box::new([[0u32; 256]; 4]);
-    for p in rgb.px.chunks_exact(3) {
+    for p in rgb.px.as_chunks::<3>().0 {
         h[0][p[0] as usize] += 1;
         h[1][p[1] as usize] += 1;
         h[2][p[2] as usize] += 1;
@@ -80,7 +82,7 @@ fn clipping_overlay(rgb: &Rgb) -> ColorImage {
 /// contrast) are marked. Sharp areas light up, soft or shaken pictures barely do.
 fn peaking_overlay(rgb: &Rgb) -> ColorImage {
     let (w, h) = (rgb.w, rgb.h);
-    let lum: Vec<i32> = rgb.px.chunks_exact(3).map(|p| (i32::from(p[0]) * 54 + i32::from(p[1]) * 183 + i32::from(p[2]) * 19) >> 8).collect();
+    let lum: Vec<i32> = rgb.px.as_chunks::<3>().0.iter().map(|p| (i32::from(p[0]) * 54 + i32::from(p[1]) * 183 + i32::from(p[2]) * 19) >> 8).collect();
     let mut mag = vec![0u16; w * h];
     let mut hist = [0u32; 1024];
     for y in 1..h.saturating_sub(1) {
@@ -137,7 +139,7 @@ fn decode_other(b: &[u8]) -> Result<Rgb, String> {
             let (w, h) = (img.width() as usize, img.height() as usize);
             let rgba = img.to_rgba8();
             let mut px = Vec::with_capacity(w * h * 3);
-            for p in rgba.chunks_exact(4) {
+            for p in rgba.as_chunks::<4>().0 {
                 let a = u32::from(p[3]);
                 for c in &p[..3] {
                     px.push(((u32::from(*c) * a + 128 * (255 - a)) / 255) as u8);
