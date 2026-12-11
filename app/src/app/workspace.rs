@@ -28,13 +28,13 @@ pub fn builtin() -> Vec<Workspace> {
     use super::layout::{GridStyle, Pane::*, PanelLayout};
     let w = |name: &str, mode, show_folders, show_info, thumb_size, layout: PanelLayout, style| Workspace { name: name.into(), mode, show_folders, show_info, tab: 0, thumb_size, layout: Some(layout), style };
     vec![
-        w(tx!("Essenziali", "Essentials"), 0, true, true, 170.0, PanelLayout::default(), GridStyle::Thumbs),
-        w("Filmstrip", 1, true, true, 170.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter, Collections], vec![], vec![Metadata, Keywords, Info]]), GridStyle::Thumbs),
-        w(tx!("Metadati", "Metadata"), 0, true, true, 120.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter], vec![Metadata], vec![Preview, Keywords]]), GridStyle::List),
-        w(tx!("Parole chiave", "Keywords"), 0, true, true, 140.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Keywords], vec![Preview, Metadata]]), GridStyle::Thumbs),
-        w(tx!("Revisione", "Review"), 1, false, false, 170.0, PanelLayout::default(), GridStyle::Thumbs),
-        w(tx!("Mappa", "Map"), 0, true, true, 120.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Map], vec![Preview, Metadata]]), GridStyle::Thumbs),
-        w(tx!("Provini grandi", "Large contact sheet"), 0, false, false, 300.0, PanelLayout::default(), GridStyle::Thumbs),
+        w(tx!("Sfoglia", "Browse"), 0, true, true, 170.0, PanelLayout::default(), GridStyle::Thumbs),
+        w(tx!("Visore", "Viewer"), 1, true, true, 170.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter, Collections], vec![], vec![Metadata, Keywords, Info]]), GridStyle::Thumbs),
+        w(tx!("Didascalie", "Captioning"), 0, true, true, 120.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter], vec![Metadata], vec![Preview, Keywords]]), GridStyle::List),
+        w(tx!("Tagging", "Tagging"), 0, true, true, 140.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Keywords], vec![Preview, Metadata]]), GridStyle::Thumbs),
+        w(tx!("Selezione", "Culling"), 1, false, false, 170.0, PanelLayout::default(), GridStyle::Thumbs),
+        w(tx!("Luoghi", "Places"), 0, true, true, 120.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Map], vec![Preview, Metadata]]), GridStyle::Thumbs),
+        w(tx!("Provini", "Contact sheet"), 0, false, false, 300.0, PanelLayout::default(), GridStyle::Thumbs),
     ]
 }
 

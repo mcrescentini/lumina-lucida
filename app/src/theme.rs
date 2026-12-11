@@ -114,5 +114,7 @@ pub fn apply_theme(ctx: &egui::Context, light: bool) {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
         s.spacing.interact_size = egui::vec2(24.0, 24.0);
+        // Room around the content of dialogs (Rename, Export, Settings…).
+        s.spacing.window_margin = egui::Margin::symmetric(20, 16);
     });
 }

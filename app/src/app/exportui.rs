@@ -16,9 +16,11 @@ pub struct ExportUi {
     pub preset_name: String,
 }
 
-fn heading(ui: &mut Ui, s: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(s).strong());
+/// Section title in dialogs: small capitals, dimmed, with room above (like the side panels).
+pub fn heading(ui: &mut Ui, s: &str) {
+    ui.add_space(12.0);
+    ui.label(RichText::new(s.to_uppercase()).small().strong().color(theme::TEXT_DIM()));
+    ui.add_space(2.0);
 }
 
 impl ResizeMode {
@@ -235,7 +237,7 @@ impl App {
     /// The preset row of the Export window.
     pub(super) fn export_presets_row(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tx!("Predefinito", "Preset")).strong());
+            ui.label(tx!("Predefinito", "Preset"));
             let mut pick = None;
             let shown = if self.exportui.preset_name.is_empty() { tx!("(personalizzato)", "(custom)").to_string() } else { self.exportui.preset_name.clone() };
             egui::ComboBox::from_id_salt("exp-preset").width(180.0).selected_text(shown).show_ui(ui, |ui| {

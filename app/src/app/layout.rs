@@ -86,7 +86,7 @@ pub struct PanelLayout {
 }
 
 impl Default for PanelLayout {
-    /// "Essentials", as in Bridge.
+    /// The "Browse" workspace: folders left, filter below, preview and metadata right.
     fn default() -> Self {
         PanelLayout {
             groups: [vec![Pane::Favorites, Pane::Folders], vec![Pane::Filter, Pane::Collections, Pane::Sort, Pane::Export], vec![Pane::Preview, Pane::Info], vec![Pane::Metadata, Pane::Keywords, Pane::Map]],
@@ -309,6 +309,150 @@ pub fn crumbs(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Icons of places (sidebar, folder tree, path bar), drawn with the painter so that they never
+/// depend on the glyphs of a font.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Computer,
+    Drive,
+    External,
+    Home,
+    Desktop,
+    Pictures,
+    Documents,
+    Downloads,
+    Folder,
+    Favorite,
+    Recent,
+}
+
+impl Place {
+    /// The icon of a volume root returned by [`volumes`].
+    fn of_volume(p: &Path) -> Place {
+        if p == Path::new("/") || (cfg!(windows) && p.to_string_lossy().to_ascii_uppercase().starts_with("C:")) { Place::Drive } else { Place::External }
+    }
+}
+
+/// Paints `icon` centred in `rect` (about 16×16); folders are filled with `folder`.
+pub fn paint_place(p: &egui::Painter, rect: egui::Rect, icon: Place, c: Color32, folder: Color32) {
+    use egui::{Pos2, Shape, pos2};
+    let r = egui::Rect::from_center_size(rect.center(), vec2(14.0, 14.0));
+    let (l, t, w, h) = (r.left(), r.top(), r.width(), r.height());
+    let at = |x: f32, y: f32| pos2(l + x * w, t + y * h);
+    let s = Stroke::new(1.3, c);
+    match icon {
+        Place::Folder => {
+            let tab = vec![at(0.0, 0.18), at(0.38, 0.18), at(0.48, 0.3), at(1.0, 0.3), at(1.0, 0.88), at(0.0, 0.88)];
+            p.add(Shape::convex_polygon(tab, folder.gamma_multiply(0.75), Stroke::NONE));
+            p.rect_filled(egui::Rect::from_min_max(at(0.0, 0.38), at(1.0, 0.88)), CornerRadius::same(2), folder);
+        }
+        Place::Computer => {
+            p.rect_stroke(egui::Rect::from_min_max(at(0.02, 0.1), at(0.98, 0.7)), CornerRadius::same(2), s, egui::StrokeKind::Inside);
+            p.line_segment([at(0.5, 0.7), at(0.5, 0.86)], s);
+            p.line_segment([at(0.28, 0.9), at(0.72, 0.9)], s);
+        }
+        Place::Drive | Place::External => {
+            let body = egui::Rect::from_min_max(at(0.0, 0.3), at(1.0, 0.78));
+            p.rect_stroke(body, CornerRadius::same(3), s, egui::StrokeKind::Inside);
+            p.circle_filled(at(0.8, 0.54), 1.4, c);
+            if icon == Place::External {
+                // Cable going out of the left side.
+                p.line_segment([at(0.0, 0.54), at(-0.08, 0.54)], s);
+                p.line_segment([at(0.18, 0.54), at(0.5, 0.54)], s);
+            } else {
+                p.line_segment([at(0.18, 0.54), at(0.6, 0.54)], s);
+            }
+        }
+        Place::Home => {
+            p.add(Shape::line(vec![at(0.0, 0.5), at(0.5, 0.08), at(1.0, 0.5)], s));
+            p.add(Shape::line(vec![at(0.16, 0.38), at(0.16, 0.92), at(0.84, 0.92), at(0.84, 0.38)], s));
+            p.rect_filled(egui::Rect::from_min_max(at(0.4, 0.6), at(0.6, 0.92)), CornerRadius::ZERO, c);
+        }
+        Place::Desktop => {
+            let scr = egui::Rect::from_min_max(at(0.0, 0.12), at(1.0, 0.82));
+            p.rect_stroke(scr, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+            p.rect_filled(egui::Rect::from_min_max(at(0.0, 0.12), at(1.0, 0.26)), CornerRadius::same(1), c);
+            p.rect_filled(egui::Rect::from_min_max(at(0.62, 0.38), at(0.82, 0.56)), CornerRadius::same(1), c);
+        }
+        Place::Pictures => {
+            let fr = egui::Rect::from_min_max(at(0.0, 0.12), at(1.0, 0.88));
+            p.rect_stroke(fr, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+            p.add(Shape::convex_polygon(vec![at(0.12, 0.8), at(0.42, 0.42), at(0.66, 0.8)], c, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![at(0.5, 0.8), at(0.7, 0.56), at(0.9, 0.8)], c, Stroke::NONE));
+            p.circle_filled(at(0.74, 0.32), 1.6, c);
+        }
+        Place::Documents => {
+            p.add(Shape::line(vec![at(0.18, 0.04), at(0.62, 0.04), at(0.84, 0.26), at(0.84, 0.96), at(0.18, 0.96), at(0.18, 0.04)], s));
+            p.add(Shape::line(vec![at(0.62, 0.04), at(0.62, 0.26), at(0.84, 0.26)], s));
+            for y in [0.46, 0.62, 0.78] {
+                p.line_segment([at(0.32, y), at(0.7, y)], Stroke::new(1.0, c));
+            }
+        }
+        Place::Downloads => {
+            p.line_segment([at(0.5, 0.06), at(0.5, 0.66)], s);
+            p.add(Shape::line(vec![at(0.24, 0.42), at(0.5, 0.68), at(0.76, 0.42)], s));
+            p.line_segment([at(0.1, 0.92), at(0.9, 0.92)], s);
+        }
+        Place::Favorite => {
+            let ctr = r.center();
+            let pts: Vec<Pos2> = (0..10)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (i as f32 / 5.0) - std::f32::consts::FRAC_PI_2;
+                    let rad = if i % 2 == 0 { 7.0 } else { 3.0 };
+                    ctr + vec2(a.cos(), a.sin()) * rad
+                })
+                .collect();
+            p.add(Shape::closed_line(pts, s));
+        }
+        Place::Recent => {
+            p.circle_stroke(r.center(), 6.3, s);
+            p.line_segment([r.center(), r.center() + vec2(0.0, -4.0)], s);
+            p.line_segment([r.center(), r.center() + vec2(3.0, 1.5)], s);
+        }
+    }
+}
+
+/// A selectable row with a place icon and a label (sidebar, tree, path bar).
+pub fn place_row(ui: &mut Ui, icon: Place, label: &str, selected: bool) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_color = if selected { ui.visuals().selection.stroke.color } else { ui.visuals().widgets.inactive.text_color() };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, text_color);
+    let pad = vec2(6.0, 3.0);
+    let size = vec2(pad.x * 2.0 + 16.0 + 6.0 + galley.size().x, (galley.size().y.max(16.0) + pad.y * 2.0).max(22.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, CornerRadius::same(4), ui.visuals().selection.bg_fill);
+        } else if resp.hovered() {
+            p.rect_filled(rect, CornerRadius::same(4), theme::FIELD());
+        }
+        let icon_rect = egui::Rect::from_min_size(egui::pos2(rect.left() + pad.x, rect.center().y - 8.0), vec2(16.0, 16.0));
+        let ic = if selected { text_color } else { theme::TEXT_DIM() };
+        paint_place(p, icon_rect, icon, ic, if selected { text_color } else { theme::ACCENT() });
+        p.galley(egui::pos2(icon_rect.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
+    }
+    resp
+}
+
+/// The icon of a standard folder, or a plain folder.
+fn place_of(dir: &Path) -> Place {
+    let is = |d: Option<PathBuf>| d.as_deref() == Some(dir);
+    if is(dirs::home_dir()) {
+        Place::Home
+    } else if is(dirs::desktop_dir()) {
+        Place::Desktop
+    } else if is(dirs::picture_dir()) {
+        Place::Pictures
+    } else if is(dirs::document_dir()) {
+        Place::Documents
+    } else if is(dirs::download_dir()) {
+        Place::Downloads
+    } else {
+        Place::Folder
+    }
+}
+
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
@@ -450,9 +594,11 @@ impl App {
                 }
             }
             let favs: Vec<(String, PathBuf)> = self.prefs.favorites.iter().map(|f| (name_of(f), f.clone())).collect();
-            for (name, d) in std.into_iter().chain(favs) {
+            let n_std = std.len();
+            for (i, (name, d)) in std.into_iter().chain(favs).enumerate() {
                 let current = self.folder.as_deref() == Some(d.as_path());
-                let r = ui.selectable_label(current, name).on_hover_text(d.display().to_string());
+                let icon = if i < n_std { place_of(&d) } else { Place::Favorite };
+                let r = place_row(ui, icon, &name, current).on_hover_text(d.display().to_string());
                 if r.clicked() {
                     open = Some(d.clone());
                 }
@@ -470,7 +616,7 @@ impl App {
                 ui.label(RichText::new(tx!("RECENTI", "RECENT")).small().color(theme::TEXT_DIM()));
                 for r in self.prefs.recent.clone().into_iter().take(8) {
                     let current = self.folder.as_ref() == Some(&r);
-                    let resp = ui.selectable_label(current, name_of(&r)).on_hover_text(r.display().to_string());
+                    let resp = place_row(ui, Place::Recent, &name_of(&r), current).on_hover_text(r.display().to_string());
                     if resp.clicked() {
                         open = Some(r.clone());
                     }
@@ -491,14 +637,15 @@ impl App {
             let id = ui.make_persistent_id("tree-computer");
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
                 .show_header(ui, |ui| {
-                    ui.label(RichText::new(tx!("Computer", "Computer")).strong());
+                    place_row(ui, Place::Computer, tx!("Computer", "Computer"), false);
                 })
                 .body(|ui| {
                     for (name, v) in volumes() {
-                        self.tree_node(ui, &v, &name, reveal.as_deref(), &mut open);
+                        let icon = Place::of_volume(&v);
+                        self.tree_node(ui, &v, &name, icon, reveal.as_deref(), &mut open);
                     }
                     if let Some(h) = dirs::home_dir() {
-                        self.tree_node(ui, &h, tx!("Inizio", "Home"), reveal.as_deref(), &mut open);
+                        self.tree_node(ui, &h, tx!("Inizio", "Home"), Place::Home, reveal.as_deref(), &mut open);
                     }
                 });
         });
@@ -507,7 +654,8 @@ impl App {
         }
     }
 
-    fn tree_node(&mut self, ui: &mut Ui, dir: &Path, label: &str, reveal: Option<&Path>, open: &mut Option<PathBuf>) {
+    #[allow(clippy::too_many_arguments)]
+    fn tree_node(&mut self, ui: &mut Ui, dir: &Path, label: &str, icon: Place, reveal: Option<&Path>, open: &mut Option<PathBuf>) {
         let id = ui.make_persistent_id(("tree", dir));
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
         // Opening a folder elsewhere unfolds the tree down to it.
@@ -519,7 +667,7 @@ impl App {
         }
         let current = self.folder.as_deref() == Some(dir);
         let header = state.show_header(ui, |ui| {
-            let r = ui.selectable_label(current, label).on_hover_text(dir.display().to_string());
+            let r = place_row(ui, icon, label, current).on_hover_text(dir.display().to_string());
             if r.clicked() {
                 *open = Some(dir.to_path_buf());
             }
@@ -542,7 +690,8 @@ impl App {
             }
             for k in kids {
                 let label = name_of(&k);
-                self.tree_node(ui, &k, &label, reveal, open);
+                let icon = place_of(&k);
+                self.tree_node(ui, &k, &label, icon, reveal, open);
             }
         });
     }
@@ -680,7 +829,7 @@ impl App {
                 self.trash_targets();
             }
             ui.separator();
-            // Workspaces as tabs, like Bridge's Essentials / Filmstrip / Metadata …
+            // Workspaces as tabs (Browse, Viewer, Captioning …).
             let all: Vec<super::workspace::Workspace> = super::workspace::builtin().into_iter().chain(self.prefs.workspaces.clone()).collect();
             for (n, w) in all.iter().enumerate() {
                 let on = self.prefs.workspace_name == w.name;
@@ -731,9 +880,9 @@ impl App {
                     self.nav.path_edit = None;
                 }
             } else {
-                ui.label(RichText::new(tx!("Computer", "Computer")).color(theme::TEXT_DIM()));
+                place_row(ui, Place::Computer, tx!("Computer", "Computer"), false);
                 if let Some(folder) = self.folder.clone() {
-                    for (label, dir) in crumbs(&folder) {
+                    for (n, (label, dir)) in crumbs(&folder).into_iter().enumerate() {
                         ui.menu_button(RichText::new("›").color(theme::TEXT_DIM()), |ui| {
                             ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                                 for k in subfolders(&dir) {
@@ -745,7 +894,8 @@ impl App {
                             });
                         });
                         let current = dir == folder;
-                        let r = ui.selectable_label(current, &label).on_hover_text(dir.display().to_string());
+                        let icon = if n == 0 { Place::of_volume(&dir) } else { place_of(&dir) };
+                        let r = place_row(ui, icon, &label, current).on_hover_text(dir.display().to_string());
                         if r.clicked() && !current {
                             go = Some(dir.clone());
                         }

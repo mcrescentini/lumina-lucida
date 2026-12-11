@@ -117,7 +117,7 @@ impl App {
         egui::Window::new(tx!("Rinomina in batch", "Batch Rename")).open(&mut open).default_width(640.0).collapsible(false).show(ctx, |ui| {
             // Presets.
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tx!("Predefiniti", "Presets")).strong());
+                ui.label(tx!("Predefinito", "Preset"));
                 let mut pick = None;
                 egui::ComboBox::from_id_salt("rename-preset").selected_text(if self.renameui.preset_name.is_empty() { tx!("(personalizzato)", "(custom)").to_string() } else { self.renameui.preset_name.clone() }).width(200.0).show_ui(ui, |ui| {
                     if ui.selectable_label(false, tx!("Predefinito di Lucida", "Lucida default")).clicked() {
@@ -149,7 +149,7 @@ impl App {
             ui.separator();
             let spec = &mut self.prefs.rename_spec;
             // Destination.
-            ui.label(RichText::new(tx!("Cartella di destinazione", "Destination folder")).strong());
+            super::exportui::heading(ui, tx!("Cartella di destinazione", "Destination folder"));
             ui.horizontal(|ui| {
                 changed |= ui.radio_value(&mut spec.dest, DestMode::Same, tx!("Rinomina nella stessa cartella", "Rename in same folder")).changed();
                 changed |= ui.radio_value(&mut spec.dest, DestMode::Move, tx!("Sposta in un'altra cartella", "Move to other folder")).changed();
@@ -166,9 +166,8 @@ impl App {
                     ui.label(RichText::new(spec.folder.as_ref().map_or_else(|| tx!("nessuna cartella scelta", "no folder chosen").to_string(), |f| f.display().to_string())).color(theme::TEXT_DIM()));
                 });
             }
-            ui.add_space(6.0);
             // Parts.
-            ui.label(RichText::new(tx!("Nuovi nomi file", "New filenames")).strong());
+            super::exportui::heading(ui, tx!("Nuovi nomi file", "New filenames"));
             let mut remove = None;
             let mut insert = None;
             let len = spec.tokens.len();
@@ -193,9 +192,8 @@ impl App {
                 spec.tokens.insert(n, Token::Text(String::new()));
                 changed = true;
             }
-            ui.add_space(6.0);
             // Options.
-            ui.label(RichText::new(tx!("Opzioni", "Options")).strong());
+            super::exportui::heading(ui, tx!("Opzioni", "Options"));
             changed |= ui.checkbox(&mut spec.preserve, tx!("Mantieni il nome file corrente nei metadati XMP", "Preserve current filename in XMP metadata")).changed();
             ui.horizontal(|ui| {
                 ui.label(tx!("Compatibilità:", "Compatibility:"));
@@ -210,9 +208,8 @@ impl App {
                     }
                 });
             });
-            ui.add_space(6.0);
             // Preview.
-            ui.label(RichText::new(tx!("Anteprima", "Preview")).strong());
+            super::exportui::heading(ui, tx!("Anteprima", "Preview"));
             if let Some(first) = self.renameui.plan.first() {
                 egui::Grid::new("rename-first").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                     ui.label(RichText::new(tx!("Nome file corrente:", "Current filename:")).color(theme::TEXT_DIM()));
