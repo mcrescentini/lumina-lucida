@@ -1,3 +1,6 @@
 target/
 .DS_Store
 *.lucida-tmp
+# Local material, never committed
+/PhotoSplice-main/
+/rawwe/
