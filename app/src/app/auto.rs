@@ -58,6 +58,8 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("ingest", "Importa da scheda…"),
     ("rename", "Rinomina…"),
     ("templates", "Modelli metadati…"),
+    ("iptc.set", "Scrivi un campo IPTC: iptc.set <campo> <testo>"),
+    ("iptc.get", "Leggi un campo IPTC della foto corrente: iptc.get <campo>"),
     ("hotfolder", "Cartella attiva (tethering) sì/no"),
     ("open", "Apri cartella o file: open <percorso>"),
     ("current", "Percorso della foto corrente"),
@@ -151,6 +153,19 @@ impl App {
             "ingest" => self.open_ingest(),
             "rename" => self.files.rename_open = true,
             "templates" => self.metaui.show_templates = true,
+            "iptc.set" => {
+                let (field, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                if crate::iptc::field(field).is_none() {
+                    return Err(format!("campo sconosciuto: {field}"));
+                }
+                let mode = if text.is_empty() { crate::iptc::Mode::Clear } else { crate::iptc::Mode::Replace };
+                self.apply_iptc(vec![crate::iptc::Edit { field: field.into(), mode, text: text.into() }]);
+            }
+            "iptc.get" => {
+                let idx = self.current().ok_or("nessuna foto")?;
+                let all = crate::iptc::read_all(&self.items[idx]);
+                return Ok(all.get(arg).map(crate::iptc::to_text).unwrap_or_default());
+            }
             "hotfolder" => self.toggle_hot_folder(),
             "open" => {
                 if arg.is_empty() {

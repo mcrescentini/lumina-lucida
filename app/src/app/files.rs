@@ -155,6 +155,7 @@ impl App {
             let after = Meta { orientation: Some(o), ..before };
             self.metas.insert(idx, after);
             self.pending_writes += 1;
+            self.note_sidecar(idx);
             self.writer.send(Job {
                 epoch: self.epoch,
                 targets: self.items[idx].write_targets(),

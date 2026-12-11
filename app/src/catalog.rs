@@ -176,8 +176,17 @@ pub fn scan(dir: &Path) -> io::Result<Scan> {
 }
 
 impl Item {
-    /// Every file of the group, sidecar included.
+    /// Every file of the group, sidecar included (also one created after the folder was scanned).
     pub fn files(&self) -> Vec<PathBuf> {
-        [&self.jpeg, &self.raw, &self.other, &self.sidecar].into_iter().flatten().cloned().collect()
+        let side = self.current_sidecar();
+        [&self.jpeg, &self.raw, &self.other, &side].into_iter().flatten().cloned().collect()
+    }
+
+    /// The sidecar as it is on disk now: Lucida creates one at the first edit of a RAW.
+    pub fn current_sidecar(&self) -> Option<PathBuf> {
+        self.sidecar.clone().or_else(|| {
+            let p = self.sidecar_path();
+            p.exists().then_some(p)
+        })
     }
 }

@@ -155,7 +155,7 @@ pub fn read_scan(item: &Item) -> Scanned {
     let mut meta = None;
     let mut date = None;
     let mut gps = None;
-    if let Some(s) = &item.sidecar
+    if let Some(s) = &item.current_sidecar()
         && let Ok(text) = std::fs::read_to_string(s)
     {
         meta = parse_xmp(&text);

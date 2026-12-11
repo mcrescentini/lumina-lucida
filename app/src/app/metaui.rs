@@ -140,6 +140,7 @@ impl App {
         let targets = self.edit_targets();
         for (n, idx) in targets.iter().copied().enumerate() {
             self.pending_writes += 1;
+            self.note_sidecar(idx);
             let item = self.items[idx].clone();
             self.writer.send(Job { epoch: self.epoch, targets: item.write_targets(), change: Change::default(), iptc: edits.clone(), item: Some(item), seq: n + 1, date: None, gps: None });
         }

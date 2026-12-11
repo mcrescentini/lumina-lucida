@@ -224,7 +224,7 @@ pub fn split_keywords(text: &str) -> (Vec<String>, Vec<String>) {
 pub fn read_all(item: &Item) -> BTreeMap<&'static str, Value> {
     let mut out = BTreeMap::new();
     let mut sources: Vec<String> = Vec::new();
-    if let Some(s) = &item.sidecar
+    if let Some(s) = &item.current_sidecar()
         && let Ok(t) = std::fs::read_to_string(s)
         && let Some(x) = crate::meta::find_xmp(t.as_bytes())
     {

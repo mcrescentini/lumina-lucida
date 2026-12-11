@@ -32,7 +32,8 @@ fn main() -> eframe::Result {
     if let Some(code) = cli(&args) {
         std::process::exit(code);
     }
-    let start: Option<PathBuf> = std::env::args_os().nth(1).map(PathBuf::from);
+    // `--new` starts a separate window even when Lucida is already running.
+    let start: Option<PathBuf> = std::env::args_os().skip(1).find(|a| a != "--new").map(PathBuf::from);
     let icon = image::load_from_memory(include_bytes!("../../assets/icon-256.png")).ok().map(|i| {
         let i = i.to_rgba8();
         let (width, height) = i.dimensions();
@@ -105,9 +106,10 @@ fn cli(args: &[String]) -> Option<i32> {
             Some(0)
         }
         ["--help"] | ["-h"] => {
-            println!("lucida [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida completions bash|zsh");
+            println!("lucida [--new] [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida completions bash|zsh");
             Some(0)
         }
+        ["--new", ..] => None,
         [path] if !path.starts_with('-') => {
             // Single instance: hand the folder to the running Lucida.
             let p = std::fs::canonicalize(path).ok()?;

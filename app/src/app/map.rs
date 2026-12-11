@@ -79,6 +79,7 @@ impl MapUi {
 impl App {
     fn write_gps_date(&mut self, idx: usize, date: Option<String>, gps: Option<Option<Gps>>) {
         self.pending_writes += 1;
+        self.note_sidecar(idx);
         self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change: Change::default(), iptc: Vec::new(), item: None, seq: 0, date, gps });
     }
 

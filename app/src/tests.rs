@@ -267,3 +267,20 @@ fn corpus_develops_sony_raw() {
         Err(e) => println!("develop not supported for this file: {e}"),
     }
 }
+
+/// "Applica" on a RAW without sidecar: the editor re-reads the item scanned *before* the sidecar existed.
+#[test]
+fn iptc_reload_sees_sidecar_created_after_scan() {
+    use crate::iptc::{Edit, Mode};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("DSC1.ARW"), b"raw").unwrap();
+    let stale = catalog::scan(dir.path()).unwrap().items.remove(0);
+    assert!(stale.sidecar.is_none());
+    for t in stale.write_targets() {
+        crate::writer::write_with(&t, &|x| crate::iptc::apply_edits(x, &[Edit { field: "title".into(), mode: Mode::Replace, text: "Prova".into() }])).unwrap();
+    }
+    let all = crate::iptc::read_all(&stale);
+    assert_eq!(all.get("title"), Some(&crate::xmp::Value::LangAlt("Prova".into())), "read back through the stale item");
+    let s = meta::read_scan(&stale);
+    let _ = s;
+}

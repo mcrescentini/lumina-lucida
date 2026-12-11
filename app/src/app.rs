@@ -501,7 +501,17 @@ impl App {
         self.writer.sender()
     }
 
+    /// After queuing a write: the item now has (or will have) its sidecar, so later reads,
+    /// moves and renames include it.
+    pub(super) fn note_sidecar(&mut self, idx: usize) {
+        let it = &mut self.items[idx];
+        if it.sidecar.is_none() && (it.raw.is_some() || it.other.is_some()) {
+            it.sidecar = Some(it.sidecar_path());
+        }
+    }
+
     fn write(&mut self, idx: usize, change: Change) {
+        self.note_sidecar(idx);
         self.pending_writes += 1;
         self.writer.send(Job { epoch: self.epoch, targets: self.items[idx].write_targets(), change, iptc: Vec::new(), item: None, seq: 0, date: None, gps: None });
     }
