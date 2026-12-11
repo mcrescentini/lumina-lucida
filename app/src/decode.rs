@@ -652,7 +652,7 @@ fn animation(bytes: &[u8], gif: bool) -> Vec<(ColorImage, u32)> {
     let mut out = Vec::new();
     for f in frames.take(300).flatten() {
         let (num, den) = f.delay().numer_denom_ms();
-        let ms = if den == 0 { 100 } else { (num / den).max(20) };
+        let ms = num.checked_div(den).map_or(100, |v| v.max(20));
         let buf = f.into_buffer();
         let (w, h) = (buf.width() as usize, buf.height() as usize);
         let px: Vec<u8> = buf.as_raw().chunks_exact(4).flat_map(|p| {
