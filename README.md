@@ -14,7 +14,7 @@
   <a href="#features">Features</a> ·
   <a href="#build-and-run">Build</a> ·
   <a href="#main-keys">Keys</a> ·
-  <a href="docs/roadmaps/README.md">Roadmap (Italian)</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
   <a href="#licence">Licence</a>
 </p>
 
@@ -134,9 +134,7 @@ Every key can be changed in *Tools › Keyboard shortcuts*. The interface langua
 ## Project status
 
 Version 0.1: every feature listed is implemented and covered by automated tests (including real Sony and
-Fujifilm RAW files). What is missing and what has been verified is in
-[docs/roadmaps/STATO.md](docs/roadmaps/STATO.md) (Italian); metadata compatibility in
-[docs/roadmaps/INTEROP.md](docs/roadmaps/INTEROP.md).
+Fujifilm RAW files). Changes between versions are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Acknowledgements
 

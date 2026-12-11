@@ -3,6 +3,8 @@ name = "lucida"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+authors = ["Rootlabs <https://rootlabs.it/>"]
+homepage = "https://rootlabs.it/"
 description = "Fast photo culler and metadata tagger for JPEG and RAW"
 
 [dependencies]

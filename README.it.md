@@ -14,7 +14,7 @@
   <a href="#funzioni">Funzioni</a> ·
   <a href="#compilare-e-avviare">Compilare</a> ·
   <a href="#tasti-principali">Tasti</a> ·
-  <a href="docs/roadmaps/README.md">Roadmap</a> ·
+  <a href="CHANGELOG.md">Novità</a> ·
   <a href="#licenza">Licenza</a>
 </p>
 
@@ -133,9 +133,7 @@ Tutti i tasti si possono cambiare in *Strumenti › Scorciatoie da tastiera*.
 ## Stato del progetto
 
 Versione 0.1: tutte le funzioni elencate sono implementate e coperte da test automatici (anche su RAW reali
-Sony e Fujifilm). Cosa manca e cosa è stato verificato è descritto in
-[docs/roadmaps/STATO.md](docs/roadmaps/STATO.md); la compatibilità dei metadati in
-[docs/roadmaps/INTEROP.md](docs/roadmaps/INTEROP.md).
+Sony e Fujifilm). Le modifiche fra una versione e l'altra sono elencate in [CHANGELOG.md](CHANGELOG.md) (in inglese).
 
 ## Ringraziamenti
 

@@ -4,9 +4,9 @@ All notable changes to Lucida are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). The version number lives in `app/Cargo.toml`.
 
-## [Unreleased]
+## Unreleased
 
-## [0.1.0] – 2026-12-11
+## 0.1.0 – 2026-12-11
 
 First public release.
 
@@ -72,6 +72,3 @@ First public release.
   Flatpak); release workflow on `v*` tags.
 - Lucida is free software under the GNU GPL version 3 or later. The libraries in `crates/` keep
   MIT OR Apache-2.0. Made by [Rootlabs](https://rootlabs.it/).
-
-[Unreleased]: https://github.com/OWNER/lucida/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/lucida/releases/tag/v0.1.0
