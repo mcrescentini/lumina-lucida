@@ -314,6 +314,117 @@ impl App {
         ]
     }
 
+    /// Right-click on a photo (grid, filmstrip, viewer): acts on the selection.
+    pub(crate) fn photo_menu(&self) -> Vec<Node> {
+        let has = self.current().is_some();
+        let raw = self.current().is_some_and(|i| self.items[i].raw.is_some());
+        let mac = cfg!(target_os = "macos");
+        let m = self.current().and_then(|i| self.metas.get(&i)).copied().unwrap_or_default();
+        let dest = |how: &str, other: &'static str, other_label: &str| {
+            let mut v: Vec<Node> = self.prefs.sort_dests.iter().map(|d| item(format!("transfer {how} {}", d.display()), d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| d.display().to_string()), None, has)).collect();
+            if !v.is_empty() {
+                v.push(Node::Sep);
+            }
+            v.push(item(other, other_label, None, has));
+            v
+        };
+        let mut open_with = vec![item("open.with", tx!("App predefinita", "Default app"), None, has)];
+        for (n, e) in self.prefs.editors.iter().enumerate() {
+            open_with.push(item(format!("editor {n}"), e.name.clone(), None, has));
+        }
+        let mut rating: Vec<Node> = (0..=5i8).map(|r| check(format!("rating.set {r}"), if r == 0 { tx!("Nessuna", "None").to_string() } else { "★".repeat(r as usize) }, None, has, m.rating == r)).collect();
+        rating.push(check("reject", tx!("Scarta", "Reject"), None, has, m.rating < 0));
+        let mut label: Vec<Node> = crate::meta::Label::ALL.into_iter().map(|l| check(format!("label.set {}", l.xmp_name().to_lowercase()), l.name(), None, has, m.label == Some(l))).collect();
+        label.push(item("label.set none", tx!("Nessuna", "None"), None, has));
+        let mut templates: Vec<Node> = self.metaui.templates.iter().enumerate().map(|(n, t)| item(format!("template.apply {n}"), t.name.clone(), None, has)).collect();
+        if templates.is_empty() {
+            templates.push(item("templates", tx!("Crea un modello…", "Create a template…"), None, true));
+        }
+        let mut export: Vec<Node> = self.prefs.export_presets.iter().enumerate().map(|(n, p)| item(format!("export.preset {n}"), p.name.clone(), None, has)).collect();
+        if !export.is_empty() {
+            export.push(Node::Sep);
+        }
+        export.push(item("export", tx!("Esporta…", "Export…"), None, has));
+        vec![
+            item("view.viewer", tx!("Apri", "Open"), None, has),
+            Node::Sub(tx!("Apri con", "Open with").into(), open_with),
+            item("reveal", if mac { tx!("Mostra nel Finder", "Reveal in Finder") } else { tx!("Mostra nella cartella", "Show in folder") }, None, has),
+            item("copy.path", tx!("Copia percorso", "Copy path"), None, has),
+            Node::Sep,
+            item("rename", tx!("Rinomina…", "Rename…"), None, has),
+            Node::Sub(tx!("Sposta in", "Move to").into(), dest("move", "move.to", tx!("Altra cartella…", "Other folder…"))),
+            Node::Sub(tx!("Copia in", "Copy to").into(), dest("copy", "copy.to", tx!("Altra cartella…", "Other folder…"))),
+            item("trash", tx!("Sposta nel cestino", "Move to trash"), None, has),
+            Node::Sep,
+            Node::Sub(tx!("Valutazione", "Rating").into(), rating),
+            Node::Sub(tx!("Etichetta", "Label").into(), label),
+            check("tag.toggle", "Tag", None, has, m.tagged),
+            Node::Sub(
+                tx!("Ruota", "Rotate").into(),
+                vec![item("rotate.ccw", tx!("A sinistra", "Left"), None, has), item("rotate.cw", tx!("A destra", "Right"), None, has)],
+            ),
+            Node::Sep,
+            item("meta.copy", tx!("Copia metadati", "Copy metadata"), None, has),
+            item("meta.paste", tx!("Incolla metadati", "Paste metadata"), None, has && self.clip_meta_ready()),
+            Node::Sub(tx!("Applica modello", "Apply template").into(), templates),
+            Node::Sub(tx!("Esporta con", "Export with").into(), export),
+            Node::Sep,
+            item("stacks", if self.stacks { tx!("Mostra tutte le foto", "Show all photos") } else { tx!("Raggruppa raffiche", "Group bursts") }, None, true),
+            item("develop", tx!("Sviluppa RAW", "Develop RAW"), None, raw),
+        ]
+    }
+
+    /// Right-click on the empty part of the grid.
+    pub(crate) fn grid_menu(&self) -> Vec<Node> {
+        let folder = self.folder.is_some();
+        let sorts: Vec<Node> = Sort::ALL.iter().map(|&s| check(format!("sort {}", s.id()), s.label(), None, true, self.prefs.sort == s)).collect();
+        vec![
+            item("folder.new", tx!("Nuova cartella…", "New folder…"), None, folder),
+            item("select.all", tx!("Seleziona tutto", "Select all"), None, !self.view.is_empty()),
+            Node::Sub(tx!("Ordina per", "Sort by").into(), sorts),
+            item("thumbs.bigger", tx!("Miniature più grandi", "Larger thumbnails"), None, true),
+            item("thumbs.smaller", tx!("Miniature più piccole", "Smaller thumbnails"), None, true),
+            Node::Sep,
+            item("reload", tx!("Aggiorna", "Refresh"), None, folder),
+            item("reveal.folder", if cfg!(target_os = "macos") { tx!("Mostra cartella nel Finder", "Reveal folder in Finder") } else { tx!("Apri cartella nel sistema", "Open folder in the system") }, None, folder),
+        ]
+    }
+
+    /// Right-click on a folder (tree, favourites, recent).
+    pub(crate) fn folder_menu(&self, dir: &std::path::Path) -> Vec<Node> {
+        let p = dir.display().to_string();
+        let has = !self.selection.is_empty();
+        let fav = self.prefs.favorites.iter().any(|f| f == dir);
+        vec![
+            item(format!("open {p}"), tx!("Apri", "Open"), None, true),
+            item(format!("window.open {p}"), tx!("Apri in una nuova finestra", "Open in a new window"), None, true),
+            item(format!("reveal.path {p}"), if cfg!(target_os = "macos") { tx!("Mostra nel Finder", "Reveal in Finder") } else { tx!("Mostra nella cartella", "Show in folder") }, None, true),
+            item(format!("copy.text {p}"), tx!("Copia percorso", "Copy path"), None, true),
+            Node::Sep,
+            item(format!("transfer move {p}"), tx!("Sposta qui le foto selezionate", "Move selected photos here"), None, has),
+            item(format!("transfer copy {p}"), tx!("Copia qui le foto selezionate", "Copy selected photos here"), None, has),
+            Node::Sep,
+            item(format!("{} {p}", if fav { "fav.remove" } else { "fav.add" }), if fav { tx!("Rimuovi dai preferiti", "Remove from favourites") } else { tx!("Aggiungi ai preferiti", "Add to favourites") }, None, true),
+            item(format!("sortdest.add {p}"), tx!("Aggiungi allo smistamento", "Add to sort destinations"), None, !self.prefs.sort_dests.iter().any(|d| d == dir)),
+            item(format!("library.add {p}"), tx!("Aggiungi alle librerie indicizzate", "Add to indexed libraries"), None, !self.prefs.libraries.iter().any(|d| d == dir)),
+        ]
+    }
+
+    /// Shows `nodes` as the right-click menu of `resp` and runs the choice.
+    pub(super) fn context_menu(&mut self, resp: &egui::Response, nodes: impl FnOnce(&Self) -> Vec<Node>) {
+        let mut run = None;
+        let mut nodes = Some(nodes);
+        resp.context_menu(|ui| {
+            if let Some(f) = nodes.take() {
+                let n = f(self);
+                draw_nodes(ui, &n, &mut run);
+            }
+        });
+        if let Some(id) = run {
+            self.menu_run(&id);
+        }
+    }
+
     /// The in-window bar (Windows, Linux, and macOS when the native bar is not available).
     pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
         let model = self.menu_model();

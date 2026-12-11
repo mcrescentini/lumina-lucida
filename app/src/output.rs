@@ -25,6 +25,13 @@ pub enum MetaMode {
     None,
 }
 
+/// Named export settings, like Bridge's export presets.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExportPreset {
+    pub name: String,
+    pub opts: ExportOptions,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportOptions {
     pub format: Format,

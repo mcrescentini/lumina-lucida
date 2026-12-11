@@ -64,6 +64,7 @@ fn accelerator(key: Option<&str>) -> Option<Accelerator> {
 
 const APP_QUIT: &str = "quit";
 
+#[cfg(test)]
 /// For the tests: a key that should be a native key equivalent and is understood by AppKit/muda.
 pub(crate) fn native_key_ok(key: &str) -> bool {
     let modified = key.contains("Cmd") || key.contains("Ctrl") || key.contains("Alt");

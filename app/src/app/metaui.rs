@@ -254,6 +254,23 @@ impl App {
                 if resp.changed() {
                     self.metaui.dirty.insert(f.id);
                 }
+                resp.context_menu(|ui| {
+                    let value = self.metaui.text.get(f.id).cloned().unwrap_or_default();
+                    if ui.add_enabled(!value.is_empty(), egui::Button::new(tx!("Copia valore", "Copy value"))).clicked() {
+                        ui.ctx().copy_text(value.clone());
+                        ui.close();
+                    }
+                    if ui.button(tx!("Applica a tutte le foto selezionate", "Apply to all selected photos")).clicked() {
+                        self.metaui.dirty.insert(f.id);
+                        apply = true;
+                        ui.close();
+                    }
+                    if ui.button(tx!("Svuota campo", "Clear field")).clicked() {
+                        self.metaui.text.insert(f.id, String::new());
+                        self.metaui.dirty.insert(f.id);
+                        ui.close();
+                    }
+                });
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
                     apply = true;
                 }
@@ -345,6 +362,20 @@ impl App {
                 if b.clicked() {
                     edits.push(Edit { field: "keywords".into(), mode: Mode::Remove, text: k.clone() });
                 }
+                b.context_menu(|ui| {
+                    if ui.button(tx!("Rimuovi dalle foto selezionate", "Remove from selected photos")).clicked() {
+                        edits.push(Edit { field: "keywords".into(), mode: Mode::Remove, text: k.clone() });
+                        ui.close();
+                    }
+                    if ui.button(tx!("Aggiungi a tutte le foto selezionate", "Add to all selected photos")).clicked() {
+                        edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text: full.cloned().unwrap_or_else(|| k.clone()) });
+                        ui.close();
+                    }
+                    if ui.button(tx!("Copia keyword", "Copy keyword")).clicked() {
+                        ui.ctx().copy_text(k.clone());
+                        ui.close();
+                    }
+                });
             }
         });
         ui.add_space(8.0);
@@ -416,9 +447,24 @@ impl App {
                         ui.label(RichText::new(&n.name).italics());
                     } else {
                         let mut v = on;
-                        if ui.checkbox(&mut v, &n.name).on_hover_text(path.replace('|', " › ")).changed() {
+                        let r = ui.checkbox(&mut v, &n.name).on_hover_text(path.replace('|', " › "));
+                        if r.changed() {
                             edits.push(Edit { field: "keywords".into(), mode: if v { Mode::Append } else { Mode::Remove }, text: if v { path.clone() } else { n.name.clone() } });
                         }
+                        r.context_menu(|ui| {
+                            if ui.button(tx!("Aggiungi alle foto selezionate", "Add to selected photos")).clicked() {
+                                edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text: path.clone() });
+                                ui.close();
+                            }
+                            if ui.button(tx!("Rimuovi dalle foto selezionate", "Remove from selected photos")).clicked() {
+                                edits.push(Edit { field: "keywords".into(), mode: Mode::Remove, text: n.name.clone() });
+                                ui.close();
+                            }
+                            if ui.button(tx!("Copia percorso keyword", "Copy keyword path")).clicked() {
+                                ui.ctx().copy_text(path.replace('|', " > "));
+                                ui.close();
+                            }
+                        });
                     }
                 };
                 if n.children.is_empty() {

@@ -25,6 +25,7 @@ mod search;
 mod view;
 mod workspace;
 pub mod menu;
+mod settings;
 #[cfg(target_os = "macos")]
 pub(crate) mod native_menu;
 
@@ -74,6 +75,10 @@ struct Prefs {
     update_url: String,
     /// "auto" (system language), "it" or "en".
     language: String,
+    /// Favourite folders (Favourites panel, right-click › Add to favourites).
+    favorites: Vec<PathBuf>,
+    /// Saved export settings (Export window, right-click › Export with).
+    export_presets: Vec<crate::output::ExportPreset>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +163,8 @@ impl Default for Prefs {
             check_updates: false,
             update_url: String::new(),
             language: "auto".into(),
+            favorites: Vec::new(),
+            export_presets: Vec::new(),
         }
     }
 }
@@ -1160,11 +1167,13 @@ impl App {
                 {
                     open = Some(parent.to_path_buf());
                 }
-                for d in &self.subdirs {
+                for d in self.subdirs.clone() {
                     let n = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    if ui.selectable_label(false, format!("{n}/")).clicked() {
+                    let r = ui.selectable_label(false, format!("{n}/"));
+                    if r.clicked() {
                         open = Some(d.clone());
                     }
+                    self.context_menu(&r, |a| a.folder_menu(&d));
                 }
                 ui.add_space(14.0);
             }
@@ -1176,12 +1185,14 @@ impl App {
             self.saved_searches_panel(ui);
             ui.add_space(14.0);
             ui.label(egui::RichText::new(tx!("RECENTI", "RECENT")).small().color(theme::TEXT_DIM()));
-            for r in &self.prefs.recent {
+            for r in self.prefs.recent.clone() {
                 let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
-                let current = self.folder.as_ref() == Some(r);
-                if ui.selectable_label(current, n).on_hover_text(r.display().to_string()).clicked() {
+                let current = self.folder.as_ref() == Some(&r);
+                let resp = ui.selectable_label(current, n).on_hover_text(r.display().to_string());
+                if resp.clicked() {
                     open = Some(r.clone());
                 }
+                self.context_menu(&resp, |a| a.folder_menu(&r));
             }
         });
         if let Some(p) = open {
@@ -1298,7 +1309,10 @@ impl App {
     // ----- grid -------------------------------------------------------------------------------
 
     fn grid(&mut self, ui: &mut Ui) {
+        // Right-click in the empty space around the photos; registered first so the cells win.
+        let bg = ui.interact(ui.max_rect(), ui.id().with("grid-bg"), Sense::click());
         if self.view.is_empty() {
+            self.context_menu(&bg, Self::grid_menu);
             self.empty_message(ui);
             return;
         }
@@ -1346,6 +1360,13 @@ impl App {
                     let rect = Rect::from_min_size(row_rect.min + vec2(left_pad + c as f32 * (cell + gap), gap / 2.0), vec2(cell, cell + label_h));
                     let resp = ui.interact(rect, ui.id().with(("cell", idx)), Sense::click());
                     self.paint_cell(ui, rect, idx, pos == self.cursor, resp.hovered());
+                    if resp.secondary_clicked() && !self.selection.contains(&idx) {
+                        // Right-click on an unselected photo selects it, as in Finder and Bridge.
+                        self.cursor = pos;
+                        self.selection = [idx].into();
+                        self.anchor = Some(pos);
+                    }
+                    self.context_menu(&resp, Self::photo_menu);
                     if resp.double_clicked() {
                         clicked = Some((pos, true));
                     } else if resp.clicked() {
@@ -1356,6 +1377,7 @@ impl App {
         });
         self.grid_offset = out.state.offset.y;
         self.grid_view_h = out.inner_rect.height();
+        self.context_menu(&bg, Self::grid_menu);
         if let Some((pos, double)) = clicked {
             let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             if cmd {
@@ -1475,6 +1497,7 @@ impl App {
             self.empty_message(ui);
             return;
         };
+        self.context_menu(&resp, Self::photo_menu);
         if self.shown_item != Some(idx) {
             self.shown_item = Some(idx);
             if matches!(self.zoom, Zoom::Fit) {
@@ -1575,6 +1598,11 @@ impl App {
                 for pos in 0..self.view.len() {
                     let idx = self.view[pos];
                     let (rect, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                    if resp.secondary_clicked() && !self.selection.contains(&idx) {
+                        self.cursor = pos;
+                        self.selection = [idx].into();
+                    }
+                    self.context_menu(&resp, Self::photo_menu);
                     if scroll_now && pos == self.cursor {
                         ui.scroll_to_rect(rect, Some(Align::Center));
                     }

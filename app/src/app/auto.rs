@@ -346,6 +346,50 @@ impl App {
                 self.status = tx!("Rapporto diagnostico copiato negli appunti: incollalo nella segnalazione", "Diagnostic report copied to the clipboard: paste it into your report").into();
             }
             "recent.none" => {}
+            "export.preset" => {
+                let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;
+                let p = self.prefs.export_presets.get(n).cloned().ok_or("preset")?;
+                self.prefs.export = p.opts;
+                self.output.open = Some(super::outputui::Task::Export);
+            }
+            "template.apply" => {
+                let n: usize = arg.parse().map_err(|_| "template.apply <n>")?;
+                let t = self.metaui.templates.get(n).cloned().ok_or("template")?;
+                self.apply_iptc(t.edits);
+            }
+            "reload" => self.reload_folder(None),
+            "reveal.folder" => {
+                if let Some(f) = self.folder.clone() {
+                    super::metaui::open_in_os(&f);
+                }
+            }
+            "reveal.path" => super::files::reveal_in_os(std::path::Path::new(arg)),
+            "copy.text" => ctx.copy_text(arg.to_string()),
+            "window.open" => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--new").arg(arg).spawn();
+                }
+            }
+            "fav.add" => {
+                let p = PathBuf::from(arg);
+                if !self.prefs.favorites.contains(&p) {
+                    self.prefs.favorites.push(p);
+                }
+            }
+            "fav.remove" => self.prefs.favorites.retain(|f| f != std::path::Path::new(arg)),
+            "sortdest.add" => {
+                let p = PathBuf::from(arg);
+                if !self.prefs.sort_dests.contains(&p) {
+                    self.prefs.sort_dests.push(p);
+                }
+            }
+            "library.add" => {
+                let p = PathBuf::from(arg);
+                if !self.prefs.libraries.contains(&p) {
+                    self.prefs.libraries.push(p);
+                }
+                self.search.open = true;
+            }
             _ => return Err(tf!("azione sconosciuta: {id}", "unknown action: {id}")),
         }
         Ok("OK".into())

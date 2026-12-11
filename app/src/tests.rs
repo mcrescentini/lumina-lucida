@@ -300,7 +300,7 @@ fn reads_photoshop_files() {
     b.composite(PixelData::Rgba8(rgba));
     std::fs::write(dir.path().join("a.psd"), b.to_bytes().unwrap()).unwrap();
     let mut b16 = PsdBuilder::new(w, h).depth(16);
-    b16.composite(PixelData::Rgba16(vec![65535, 0, 0, 65535].repeat((w * h) as usize)));
+    b16.composite(PixelData::Rgba16([65535, 0, 0, 65535].repeat((w * h) as usize)));
     std::fs::write(dir.path().join("b.psd"), b16.to_bytes().unwrap()).unwrap();
     let mut bc = PsdBuilder::new(w, h).color_mode(ColorMode::Cmyk);
     // Pure cyan ink (builder takes ink amounts, 255 = full).
@@ -653,7 +653,7 @@ fn make_demo_folder() {
             targets: it.write_targets(),
             change: Change { rating: Some([5, 3, 4, 2, 5, 1][n % 6]), label: Some(labels[n % 6]), tagged: Some(n % 2 == 0), orientation: None },
             iptc: vec![
-                Edit { field: "title".into(), mode: Mode::Replace, text: format!("{city}") },
+                Edit { field: "title".into(), mode: Mode::Replace, text: city.to_string() },
                 Edit { field: "description".into(), mode: Mode::Replace, text: format!("Sample photo (raw.pixls.us, CC0) placed in {city}.") },
                 Edit { field: "keywords".into(), mode: Mode::Replace, text: format!("sample, Places|Italy|{city}") },
                 Edit { field: "creator".into(), mode: Mode::Replace, text: "raw.pixls.us contributors".into() },
@@ -849,10 +849,17 @@ fn menu_model_is_consistent() {
             assert!(keys.insert(k) || e.id == "shortcuts", "key {k} used twice ({})", e.id);
         }
     }
+    // The right-click menus use the same actions.
+    let mut ctx_entries = Vec::new();
+    crate::app::menu::entries(&app.photo_menu(), &mut ctx_entries);
+    crate::app::menu::entries(&app.grid_menu(), &mut ctx_entries);
+    crate::app::menu::entries(&app.folder_menu(std::path::Path::new("/tmp")), &mut ctx_entries);
+    assert!(ctx_entries.len() > 30);
+    let all: Vec<_> = all.into_iter().chain(ctx_entries).collect();
     // Every id must be an action: run the harmless ones, check the others are recognised.
     let ctx = egui::Context::default();
     for e in &all {
-        let probe = matches!(e.id.split(' ').next().unwrap(), "quit" | "window.new" | "open" | "copy.to" | "move.to" | "archive.open" | "collection.open" | "collection.save" | "open.with" | "editor" | "print" | "cache.clear" | "trash" | "report" | "help");
+        let probe = matches!(e.id.split(' ').next().unwrap(), "quit" | "window.new" | "window.open" | "reveal.path" | "reveal.folder" | "transfer" | "fav.add" | "sortdest.add" | "library.add" | "open" | "copy.to" | "move.to" | "archive.open" | "collection.open" | "collection.save" | "open.with" | "editor" | "print" | "cache.clear" | "trash" | "report" | "help");
         if probe {
             continue;
         }
