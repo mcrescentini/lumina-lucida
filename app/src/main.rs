@@ -60,7 +60,20 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("Lucida", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start)))))
+    eframe::run_native(
+        "Lucida",
+        options,
+        Box::new(move |cc| {
+            #[allow(unused_mut)]
+            let mut app = app::App::new(cc, start);
+            // The NSApp exists inside this callback: the menu bar can go up now.
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("LUCIDA_NO_NATIVE_MENU").is_none() {
+                app.install_native_menu();
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// Headless commands. Returns an exit code when the arguments were a command.

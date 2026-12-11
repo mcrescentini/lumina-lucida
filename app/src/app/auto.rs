@@ -89,9 +89,17 @@ fn scripts_dir() -> Option<PathBuf> {
     crate::paths::config_dir().map(|d| d.join("scripts"))
 }
 
+/// The `.rhai` files in the scripts folder, by name.
+pub fn script_names() -> Vec<String> {
+    let Some(dir) = scripts_dir() else { return Vec::new() };
+    let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rhai")).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+    v.sort();
+    v
+}
+
 impl App {
     /// Runs an action by id; the reply is what the remote client prints.
-    pub(super) fn run_action(&mut self, line: &str, ctx: &egui::Context) -> Result<String, String> {
+    pub(crate) fn run_action(&mut self, line: &str, ctx: &egui::Context) -> Result<String, String> {
         let line = line.trim();
         let (id, arg) = line.split_once(' ').map_or((line, ""), |(a, b)| (a, b.trim()));
         let c = self.cursor as isize;
@@ -207,6 +215,137 @@ impl App {
                 let path = scripts_dir().ok_or(tx!("cartella script non disponibile", "scripts folder not available"))?.join(arg);
                 return self.run_script_file(&path, ctx);
             }
+            "about" => self.about_open = true,
+            "settings" => self.settings_open = true,
+            "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "window.new" => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let mut c = std::process::Command::new(exe);
+                    c.arg("--new");
+                    if let Some(f) = &self.folder {
+                        c.arg(f);
+                    }
+                    let _ = c.spawn();
+                }
+            }
+            "folder.new" => self.files.new_folder_open = true,
+            "reveal" => {
+                if let Some(i) = self.current() {
+                    super::files::reveal_in_os(self.items[i].display());
+                }
+            }
+            "copy.path" => {
+                let paths: Vec<String> = self.edit_targets().iter().map(|&i| self.items[i].display().display().to_string()).collect();
+                ctx.copy_text(paths.join("\n"));
+            }
+            "copy.to" | "move.to" => {
+                if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                    self.transfer_targets(&d, id == "copy.to");
+                }
+            }
+            "transfer" => {
+                // "transfer copy|move <folder>": the right-click destinations.
+                let (how, dest) = arg.split_once(' ').ok_or("transfer copy|move <cartella>")?;
+                self.transfer_targets(std::path::Path::new(dest), how == "copy");
+            }
+            "open.with" => self.open_with(None),
+            "editor" => {
+                let n: usize = arg.parse().map_err(|_| "editor <n>")?;
+                let e = self.prefs.editors.get(n).cloned().ok_or("editor")?;
+                self.open_with(Some((e.program, e.args)));
+            }
+            "editors" => self.files.editors_open = true,
+            "collection.save" => self.save_collection(),
+            "collection.open" => self.open_collection(),
+            "archive.open" => {
+                if let Some(p) = rfd::FileDialog::new().add_filter(tx!("Archivi", "Archives"), &["zip", "cbz"]).pick_file() {
+                    self.open_archive(&p);
+                }
+            }
+            "select.invert" => {
+                let all: std::collections::BTreeSet<usize> = self.view.iter().copied().collect();
+                self.selection = all.difference(&self.selection).copied().collect();
+            }
+            "meta.copy" => self.copy_metadata(),
+            "meta.paste" => self.paste_metadata(),
+            "rating.up" | "rating.down" => {
+                if let Some(i) = self.current() {
+                    let r = self.metas.get(&i).map_or(0, |m| m.rating).max(0);
+                    self.set_rating(if id == "rating.up" { (r + 1).min(5) } else { (r - 1).max(0) });
+                }
+            }
+            "thumbs.bigger" => self.prefs.thumb_size = (self.prefs.thumb_size * 1.2).min(480.0),
+            "thumbs.smaller" => self.prefs.thumb_size = (self.prefs.thumb_size / 1.2).max(70.0),
+            "sort" => {
+                let s = super::Sort::ALL.into_iter().find(|s| s.id() == arg).ok_or("sort name|captured|modified|rating|label")?;
+                self.prefs.sort = s;
+                self.rebuild_view();
+                self.scroll_grid = true;
+            }
+            "osd" => self.prefs.osd_level = arg.parse::<u8>().map_err(|_| "osd 0|1|2")?.min(2),
+            "stereo" => {
+                let n: u8 = arg.parse().map_err(|_| "stereo 0|1|2")?;
+                crate::decode::STEREO.store(n.min(2), std::sync::atomic::Ordering::Relaxed);
+                self.fulls.clear();
+                self.full_req.clear();
+            }
+            "theme.light" => {
+                self.prefs.light_theme = !self.prefs.light_theme;
+                theme::apply_theme(ctx, self.prefs.light_theme);
+            }
+            "monitor.color" => self.prefs.monitor_color = !self.prefs.monitor_color,
+            "lang" => {
+                if !matches!(arg, "auto" | "it" | "en") {
+                    return Err("lang auto|it|en".into());
+                }
+                self.prefs.language = arg.into();
+                crate::i18n::set_english(match arg {
+                    "en" => true,
+                    "it" => false,
+                    _ => !crate::i18n::system_is_italian(),
+                });
+            }
+            "stacks" => {
+                self.stacks = !self.stacks;
+                self.rebuild_view();
+                self.select_only_cursor();
+            }
+            "stacks.expand" => {
+                self.stacks = false;
+                self.rebuild_view();
+            }
+            "timeshift" => self.map.time_open = true,
+            "gpx" => self.map.gpx_open = true,
+            "index" => self.search.open = true,
+            "cache.clear" => {
+                if let Some(d) = crate::cache::default_dir() {
+                    let _ = crate::cache::clear(&d);
+                    self.status = tx!("Cache miniature svuotata", "Thumbnail cache cleared").into();
+                }
+            }
+            "palette" => self.auto.palette = true,
+            "scripts" => self.auto.scripts_open = true,
+            "shortcuts" => self.workspace.shortcuts_open = true,
+            "workspace" => {
+                let n: usize = arg.parse().map_err(|_| "workspace <n>")?;
+                let all: Vec<_> = super::workspace::builtin().into_iter().chain(self.prefs.workspaces.clone()).collect();
+                let w = all.get(n).cloned().ok_or("workspace")?;
+                self.apply_workspace(&w);
+            }
+            "workspace.save" => self.workspace.save_open = true,
+            "panel.folders" => self.prefs.show_folders = !self.prefs.show_folders,
+            "panel.info" => self.prefs.show_info = !self.prefs.show_info,
+            "panels.toggle" => {
+                let show = !(self.prefs.show_info || self.prefs.show_folders);
+                self.prefs.show_info = show;
+                self.prefs.show_folders = show;
+            }
+            "help" => self.workspace.shortcuts_open = true,
+            "report" => {
+                ctx.copy_text(self.diagnostics());
+                self.status = tx!("Rapporto diagnostico copiato negli appunti: incollalo nella segnalazione", "Diagnostic report copied to the clipboard: paste it into your report").into();
+            }
+            "recent.none" => {}
             _ => return Err(tf!("azione sconosciuta: {id}", "unknown action: {id}")),
         }
         Ok("OK".into())

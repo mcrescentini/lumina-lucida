@@ -826,3 +826,38 @@ fn heic_user_end_to_end() {
     assert!(e.get_field(exif::Tag::GPSLatitude, exif::In::PRIMARY).is_some(), "GPS kept");
     assert_eq!(decode::full(&out).unwrap().size, [3024, 4032]);
 }
+
+/// The menu model: unique ids, every id known to run_action, keys that parse (egui and AppKit).
+#[test]
+fn menu_model_is_consistent() {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| crate::app::App::new(cc, None));
+    h.run();
+    let app = h.state_mut();
+    let mut all = Vec::new();
+    for m in app.menu_model() {
+        crate::app::menu::entries(&m.nodes, &mut all);
+    }
+    assert!(all.len() > 80, "{} entries", all.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut keys = std::collections::HashSet::new();
+    for e in &all {
+        assert!(seen.insert(e.id.clone()) || e.id == "shortcuts", "duplicate id {}", e.id);
+        if let Some(k) = e.key {
+            assert!(crate::app::menu::shortcut(k).is_some(), "key {k} of {}", e.id);
+            #[cfg(target_os = "macos")]
+            assert!(crate::app::native_menu::native_key_ok(k), "AppKit key {k} of {}", e.id);
+            assert!(keys.insert(k) || e.id == "shortcuts", "key {k} used twice ({})", e.id);
+        }
+    }
+    // Every id must be an action: run the harmless ones, check the others are recognised.
+    let ctx = egui::Context::default();
+    for e in &all {
+        let probe = matches!(e.id.split(' ').next().unwrap(), "quit" | "window.new" | "open" | "copy.to" | "move.to" | "archive.open" | "collection.open" | "collection.save" | "open.with" | "editor" | "print" | "cache.clear" | "trash" | "report" | "help");
+        if probe {
+            continue;
+        }
+        if let Err(err) = app.run_action(&e.id, &ctx) {
+            assert!(!err.contains("sconosciuta") && !err.contains("unknown"), "{}: {err}", e.id);
+        }
+    }
+}

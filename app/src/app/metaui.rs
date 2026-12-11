@@ -213,6 +213,10 @@ impl App {
         self.metaui.clip = Some(edits);
     }
 
+    pub(super) fn clip_meta_ready(&self) -> bool {
+        self.metaui.clip.is_some()
+    }
+
     pub(super) fn paste_metadata(&mut self) {
         if let Some(edits) = self.metaui.clip.clone() {
             self.apply_iptc(edits);

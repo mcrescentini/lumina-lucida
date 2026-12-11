@@ -43,6 +43,8 @@ pub struct FilesUi {
     progress: Option<(usize, usize, String)>,
     result: Option<(String, Option<PathBuf>)>,
     pub editors_open: bool,
+    pub new_folder_open: bool,
+    new_folder_name: String,
     new_editor: Editor,
 }
 
@@ -195,7 +197,7 @@ impl App {
 
     // ----- collections ------------------------------------------------------------------------
 
-    fn save_collection(&mut self) {
+    pub(super) fn save_collection(&mut self) {
         let files: Vec<PathBuf> = self.selection.iter().flat_map(|&i| self.items[i].files()).collect();
         if files.is_empty() {
             return;
@@ -221,7 +223,7 @@ impl App {
         }
     }
 
-    fn open_collection(&mut self) {
+    pub(super) fn open_collection(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter(tx!("Collezione Lucida", "Lucida collection"), &["lucida-collection", "gqv"]).pick_file() else { return };
         let Ok(text) = std::fs::read_to_string(&path) else { return };
         let files: Vec<PathBuf> = if catalog::ext_of(&path) == "gqv" {
@@ -234,168 +236,6 @@ impl App {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         self.set_items(items, Vec::new(), None, None);
         self.collection = Some(name);
-    }
-
-    // ----- menus ------------------------------------------------------------------------------
-
-    pub(super) fn menus(&mut self, ui: &mut Ui) {
-        let has = self.current().is_some();
-        ui.menu_button("File", |ui| {
-            if ui.button(tx!("Apri cartella…   Cmd+O", "Open folder…   Cmd+O")).clicked() {
-                self.pick_folder();
-            }
-            if ui.button(tx!("Ricerca…   Cmd+F", "Search…   Cmd+F")).clicked() {
-                self.search.open = true;
-            }
-            if ui.button(tx!("Duplicati, simili e raffiche…", "Duplicates, similar and bursts…")).clicked() {
-                self.dupes.open = true;
-            }
-            if ui.button(tx!("Importa da scheda…   Cmd+Maiusc+I", "Import from card…   Cmd+Shift+I")).clicked() {
-                self.open_ingest();
-            }
-            ui.separator();
-            if ui.add_enabled(has, egui::Button::new(tx!("Esporta…   Cmd+Maiusc+E", "Export…   Cmd+Shift+E"))).clicked() {
-                self.output.open = Some(super::outputui::Task::Export);
-            }
-            if ui.add_enabled(has, egui::Button::new("Contact sheet PDF…")).clicked() {
-                self.output.open = Some(super::outputui::Task::Sheet);
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Galleria web…", "Web gallery…"))).clicked() {
-                self.output.open = Some(super::outputui::Task::Gallery);
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Stampa…   Cmd+P", "Print…   Cmd+P"))).clicked() {
-                let ctx = ui.ctx().clone();
-                self.print(&ctx);
-            }
-            ui.separator();
-            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(tx!("Salva selezione come collezione…", "Save selection as collection…"))).clicked() {
-                self.save_collection();
-            }
-            if ui.button(tx!("Apri collezione…", "Open collection…")).clicked() {
-                self.open_collection();
-            }
-            if ui.button(tx!("Apri archivio ZIP/CBZ…", "Open ZIP/CBZ archive…")).clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter(tx!("Archivi", "Archives"), &["zip", "cbz"]).pick_file()
-            {
-                self.open_archive(&p);
-            }
-        });
-        ui.menu_button(tx!("Vista", "View"), |ui| {
-            ui.checkbox(&mut self.prefs.monitor_color, tx!("Colori del monitor (profilo ICC)", "Monitor colours (ICC profile)")).on_hover_text(tx!("Converte le foto nel profilo dello schermo su cui si trova la finestra", "Converts photos to the profile of the display the window is on"));
-            if ui.checkbox(&mut self.prefs.light_theme, tx!("Tema chiaro", "Light theme")).changed() {
-                theme::apply_theme(ui.ctx(), self.prefs.light_theme);
-            }
-            if ui.button(tx!("Informazioni su Lucida", "About Lucida")).clicked() {
-                self.about_open = true;
-            }
-            ui.separator();
-            ui.checkbox(&mut self.loupe, tx!("Lente 100%   L", "100% loupe   L"));
-            ui.checkbox(&mut self.show_clip, tx!("Luci/ombre bruciate   J", "Clipped highlights/shadows   J"));
-            ui.checkbox(&mut self.show_peak, "Focus peaking   P");
-            ui.separator();
-            ui.label(tx!("Lingua", "Language"));
-            let before = self.prefs.language.clone();
-            ui.radio_value(&mut self.prefs.language, "auto".to_string(), tx!("Automatica (sistema)", "Automatic (system)"));
-            ui.radio_value(&mut self.prefs.language, "it".to_string(), "Italiano");
-            ui.radio_value(&mut self.prefs.language, "en".to_string(), "English");
-            if before != self.prefs.language {
-                crate::i18n::set_english(match self.prefs.language.as_str() {
-                    "en" => true,
-                    "it" => false,
-                    _ => !crate::i18n::system_is_italian(),
-                });
-            }
-            ui.separator();
-            ui.label(tx!("Foto 3D (MPO/JPS)", "3D photos (MPO/JPS)"));
-            let mut st = crate::decode::STEREO.load(std::sync::atomic::Ordering::Relaxed);
-            let before = st;
-            ui.radio_value(&mut st, 0, tx!("Solo occhio sinistro", "Left eye only"));
-            ui.radio_value(&mut st, 1, tx!("Anaglifo rosso/ciano", "Red/cyan anaglyph"));
-            ui.radio_value(&mut st, 2, tx!("Affiancate", "Side by side"));
-            if st != before {
-                crate::decode::STEREO.store(st, std::sync::atomic::Ordering::Relaxed);
-                self.fulls.clear();
-                self.full_req.clear();
-            }
-            ui.separator();
-            ui.label("Overlay (O)");
-            ui.radio_value(&mut self.prefs.osd_level, 0, tx!("Nessuno", "None"));
-            ui.radio_value(&mut self.prefs.osd_level, 1, tx!("Nome e posizione", "Name and position"));
-            ui.radio_value(&mut self.prefs.osd_level, 2, tx!("Modello:", "Template:"));
-            ui.text_edit_singleline(&mut self.prefs.osd_template).on_hover_text(super::view::OSD_HELP);
-            ui.separator();
-            let label = if self.slideshow.is_some() { tx!("Ferma slideshow   S", "Stop slideshow   S") } else { tx!("Avvia slideshow   S", "Start slideshow   S") };
-            if ui.button(label).clicked() {
-                let ctx = ui.ctx().clone();
-                self.toggle_slideshow(&ctx);
-            }
-            ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=20.0).text(tx!("secondi", "seconds")));
-            ui.checkbox(&mut self.prefs.slide_random, tx!("Ordine casuale", "Random order"));
-            if ui.button(tx!("Foto casuale   R", "Random photo   R")).clicked() {
-                let ctx = ui.ctx().clone();
-                self.random_photo(&ctx);
-            }
-        });
-        ui.menu_button(tx!("Strumenti", "Tools"), |ui| {
-            if ui.button(tx!("Comandi…   Cmd+K", "Commands…   Cmd+K")).clicked() {
-                self.auto.palette = true;
-            }
-            if ui.button(tx!("Script…", "Scripts…")).clicked() {
-                self.auto.scripts_open = true;
-            }
-            if ui.button(tx!("Scorciatoie da tastiera…", "Keyboard shortcuts…")).clicked() {
-                self.workspace.shortcuts_open = true;
-            }
-            let hot = self.auto.hot.is_some();
-            if ui.selectable_label(hot, tx!("Cartella attiva (tethering)", "Hot folder (tethering)")).on_hover_text(tx!("I nuovi scatti salvati nella cartella compaiono subito", "New shots saved in the folder show up at once")).clicked() {
-                self.toggle_hot_folder();
-            }
-            if let Some(h) = self.auto.hot.as_mut() {
-                ui.checkbox(&mut h.follow, tx!("Mostra subito l'ultimo scatto", "Show the latest shot at once"));
-            }
-        });
-        ui.menu_button(tx!("Foto", "Photo"), |ui| {
-            if ui.add_enabled(has, egui::Button::new(tx!("Rinomina…   F2", "Rename…   F2"))).clicked() {
-                self.files.rename_open = true;
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Copia in…", "Copy to…"))).clicked()
-                && let Some(d) = rfd::FileDialog::new().pick_folder()
-            {
-                self.transfer_targets(&d, true);
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Sposta in…", "Move to…"))).clicked()
-                && let Some(d) = rfd::FileDialog::new().pick_folder()
-            {
-                self.transfer_targets(&d, false);
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Sposta nel cestino   Cmd+Backspace", "Move to trash   Cmd+Backspace"))).clicked() {
-                self.trash_targets();
-            }
-            ui.separator();
-            if ui.add_enabled(has, egui::Button::new(tx!("Ruota a sinistra   Cmd+[", "Rotate left   Cmd+["))).clicked() {
-                self.rotate_targets(false);
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Ruota a destra   Cmd+]", "Rotate right   Cmd+]"))).clicked() {
-                self.rotate_targets(true);
-            }
-            ui.separator();
-            if ui.add_enabled(has, egui::Button::new(tx!("Apri con l'app predefinita", "Open with the default app"))).clicked() {
-                self.open_with(None);
-            }
-            for e in self.prefs.editors.clone() {
-                if ui.add_enabled(has, egui::Button::new(tf!("Apri con {}", "Open with {}", e.name))).clicked() {
-                    self.open_with(Some((e.program.clone(), e.args.clone())));
-                }
-            }
-            if ui.button(tx!("Editor esterni…", "External editors…")).clicked() {
-                self.files.editors_open = true;
-            }
-            if ui.add_enabled(has, egui::Button::new(tx!("Mostra nella cartella", "Show in folder"))).clicked()
-                && let Some(i) = self.current()
-            {
-                reveal_in_os(self.items[i].display());
-            }
-        });
     }
 
     // ----- Sort Manager -----------------------------------------------------------------------
@@ -442,9 +282,48 @@ impl App {
     // ----- windows ----------------------------------------------------------------------------
 
     pub(super) fn file_windows(&mut self, ctx: &egui::Context) {
+        self.new_folder_window(ctx);
         self.rename_window(ctx);
         self.ingest_window(ctx);
         self.editors_window(ctx);
+    }
+
+    fn new_folder_window(&mut self, ctx: &egui::Context) {
+        if !self.files.new_folder_open {
+            return;
+        }
+        let Some(parent) = self.folder.clone() else {
+            self.files.new_folder_open = false;
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        egui::Window::new(tx!("Nuova cartella", "New folder")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(RichText::new(parent.display().to_string()).small().color(theme::TEXT_DIM()));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.files.new_folder_name).hint_text(tx!("nome", "name")));
+            r.request_focus();
+            create = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || ui.button(tx!("Crea", "Create")).clicked();
+        });
+        let name = self.files.new_folder_name.trim().to_string();
+        if create && !name.is_empty() {
+            let clean = crate::ingest::sanitize(&name.replace('/', "_"));
+            match (!clean.is_empty() && clean != "." && clean != "..").then(|| parent.join(&clean)) {
+                Some(dir) => match std::fs::create_dir(&dir) {
+                    Ok(()) => {
+                        self.status = tf!("Creata {}", "Created {}", dir.display());
+                        self.files.new_folder_name.clear();
+                        self.files.new_folder_open = false;
+                        self.reload_folder(None);
+                        return;
+                    }
+                    Err(e) => self.status = e.to_string(),
+                },
+                None => self.status = tx!("Nome non valido", "Invalid name").into(),
+            }
+        }
+        if !open {
+            self.files.new_folder_open = false;
+        }
     }
 
     fn rename_window(&mut self, ctx: &egui::Context) {

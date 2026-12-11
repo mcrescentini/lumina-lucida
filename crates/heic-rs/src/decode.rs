@@ -81,7 +81,6 @@ fn run_item(bytes: &[u8], id: u32, options: &DecodeOptions, threads: Option<usiz
 }
 
 fn run_resolved(ctx: &Context<'_>, id: u32, options: &DecodeOptions, threads: Option<usize>) -> Result<Image> {
-    let ctx = ctx;
     let p = ctx.props(id)?;
     if options.strict && ctx.meta.props.unknown_essential(id).is_some() {
         return Err(Error::Unsupported(
@@ -96,13 +95,13 @@ fn run_resolved(ctx: &Context<'_>, id: u32, options: &DecodeOptions, threads: Op
     let (tw, th) = transform::transformed_size(cw, ch, &p.transforms)?;
     check_pixels(tw, th, limit)?;
 
-    let decoded = decode_item(&ctx, id, &p, threads)?;
-    let alpha = alpha_frame(&ctx, id, options, limit, threads)?;
+    let decoded = decode_item(ctx, id, &p, threads)?;
+    let alpha = alpha_frame(ctx, id, options, limit, threads)?;
     // `colr` is optional: the item's own, else its tiles' (a grid carries none where they do),
     // else what the coded picture says about itself.
     let nclx = match ctx.declared_nclx(id)? {
         Some(declared) => declared,
-        None => resolve_nclx(&ctx, id, &p)?,
+        None => resolve_nclx(ctx, id, &p)?,
     };
     let (layout, alpha) = (options.layout, alpha.as_ref());
     let image = match &decoded {

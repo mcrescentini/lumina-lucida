@@ -24,6 +24,9 @@ mod outputui;
 mod search;
 mod view;
 mod workspace;
+pub mod menu;
+#[cfg(target_os = "macos")]
+pub(crate) mod native_menu;
 
 use crate::catalog::{self, Item};
 use crate::decode::{FullData, ThumbData};
@@ -84,6 +87,15 @@ enum Sort {
 
 impl Sort {
     const ALL: [Sort; 5] = [Sort::Name, Sort::Captured, Sort::Modified, Sort::Rating, Sort::Label];
+    fn id(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::Captured => "captured",
+            Sort::Modified => "modified",
+            Sort::Rating => "rating",
+            Sort::Label => "label",
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Sort::Name => tx!("Nome", "Name"),
@@ -229,6 +241,11 @@ pub struct App {
     remote_rx: Option<crossbeam_channel::Receiver<crate::remote::Request>>,
     script_selecting: bool,
     about_open: bool,
+    settings_open: bool,
+    /// Menu choices from the native bar, run at the start of the next frame.
+    menu_queue: Vec<String>,
+    #[cfg(target_os = "macos")]
+    native: Option<native_menu::NativeMenu>,
     /// Items whose RAW was (or is being) developed automatically.
     developed: HashSet<usize>,
     stacks: bool,
@@ -322,6 +339,10 @@ impl App {
             remote_rx: if std::env::var_os("LUCIDA_NO_REMOTE").is_some() { None } else { crate::remote::serve(cc.egui_ctx.clone()) },
             script_selecting: false,
             about_open: false,
+            settings_open: false,
+            menu_queue: Vec::new(),
+            #[cfg(target_os = "macos")]
+            native: None,
             developed: HashSet::new(),
             stacks: false,
             stack_members: HashMap::new(),
@@ -775,6 +796,9 @@ impl App {
         if self.custom_keys(ctx) {
             return;
         }
+        if self.menu_keys(ctx) {
+            return;
+        }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
         if cmd && pressed(Key::O) {
@@ -973,11 +997,32 @@ impl App {
 
     // ----- top bar ----------------------------------------------------------------------------
 
+    /// True when the menus live in the macOS menu bar instead of the window.
+    fn native_menu_active(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.native.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Installs the macOS menu bar; call from the creation callback, once `NSApp` exists.
+    #[cfg(target_os = "macos")]
+    pub fn install_native_menu(&mut self) {
+        let model = self.menu_model();
+        self.native = native_menu::NativeMenu::install(&model, &self.ctx);
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
+        if !self.native_menu_active() {
+            self.menu_bar(ui);
+            ui.add_space(2.0);
+        }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Lucida").font(theme::semibold(15.0)));
-            ui.add_space(8.0);
-            self.menus(ui);
             ui.add_space(8.0);
             if ui.button(tx!("Apri cartella…", "Open folder…")).on_hover_text("Cmd/Ctrl+O").clicked() {
                 self.pick_folder();
@@ -1694,8 +1739,35 @@ fn ov(metas: &HashMap<usize, Meta>, idx: usize, file: u8) -> u8 {
 }
 
 impl eframe::App for App {
+    /// Native menu clicks arrive here, before the frame: inside a text field the editing keys
+    /// (select all, undo, redo) go back to the field, everything else runs as a menu command.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "macos")]
+        if let Some(n) = &self.native {
+            let typing = ctx.egui_wants_keyboard_input();
+            for id in n.take_events() {
+                if typing && menu::TEXT_KEYS.contains(&id.as_str()) {
+                    let (key, shift) = match id.as_str() {
+                        "select.all" => (Key::A, false),
+                        "undo" => (Key::Z, false),
+                        _ => (Key::Z, true),
+                    };
+                    let modifiers = egui::Modifiers { command: true, mac_cmd: true, shift, ..Default::default() };
+                    raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
+                    raw.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
+                } else {
+                    self.menu_queue.push(id);
+                }
+            }
+        }
+        let _ = (ctx, raw);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        for id in std::mem::take(&mut self.menu_queue) {
+            self.menu_run(&id);
+        }
         self.poll(&ctx);
         self.handle_drop(&ctx);
         self.handle_keys(&ctx);
@@ -1714,6 +1786,7 @@ impl eframe::App for App {
         self.scripts_window(&ctx);
         self.hot_folder_tick(&ctx);
         self.about_window(&ctx);
+        self.settings_window(&ctx);
         self.poll_update();
         self.save_screenshot(&ctx);
         self.shortcuts_window(&ctx);
@@ -1745,6 +1818,17 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "prefs", &self.prefs);
+    }
+
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Reflect this frame's changes (selection, mode, toggles) in the macOS menu bar.
+        #[cfg(target_os = "macos")]
+        if self.native.is_some() {
+            let model = self.menu_model();
+            if let Some(n) = self.native.as_mut() {
+                n.sync(&model);
+            }
+        }
     }
 }
 
