@@ -17,6 +17,11 @@ cp packaging/linux/lucida.desktop "$DIR/"
 printf '#!/bin/sh\nexec "$(dirname "$0")/usr/bin/lucida" "$@"\n' > "$DIR/AppRun"
 chmod +x "$DIR/AppRun"
 tar -C target/dist -czf "target/dist/lucida-$VERSION-linux-$ARCH.tar.gz" Lucida.AppDir
+if command -v nfpm >/dev/null 2>&1; then
+    for fmt in deb rpm; do
+        ARCH=$ARCH VERSION=$VERSION nfpm package -p $fmt -f packaging/linux/nfpm.yaml -t target/dist/
+    done
+fi
 if command -v appimagetool >/dev/null 2>&1; then
     appimagetool "$DIR" "target/dist/Lucida-$VERSION-$ARCH.AppImage"
 fi

@@ -49,8 +49,45 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Ad-hoc signature so Gatekeeper accepts a local build; distribution needs a Developer ID + notarization.
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
-hdiutil create -volname Lucida -srcfolder "$APP" -ov -format UDZO "$DIST/Lucida-$VERSION-macos.dmg" >/dev/null
+# Signing (adapted from PhotoSplice's packaging/macos/package.sh):
+#   MACOS_SIGN_IDENTITY  Developer ID Application identity; default "-" = ad-hoc (local use only)
+#   notarization with either APPLE_API_KEY_PATH + APPLE_API_KEY_ID + APPLE_API_ISSUER
+#   or APPLE_ID + APPLE_PASSWORD (app-specific) + APPLE_TEAM_ID
+IDENTITY="${MACOS_SIGN_IDENTITY:--}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [ "$IDENTITY" = "-" ]; then
+    codesign --force --deep --sign - "$APP" >/dev/null
+    echo "warning: ad-hoc signature (set MACOS_SIGN_IDENTITY to distribute)" >&2
+else
+    codesign --force --timestamp --options runtime --entitlements "$HERE/entitlements.plist" --sign "$IDENTITY" "$APP/Contents/MacOS/lucida"
+    codesign --force --timestamp --options runtime --entitlements "$HERE/entitlements.plist" --sign "$IDENTITY" "$APP"
+fi
+codesign --verify --strict --deep "$APP"
+
+DMG="$DIST/Lucida-$VERSION-macos.dmg"
+rm -f "$DMG"
+STAGE=$(mktemp -d)
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname Lucida -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+rm -rf "$STAGE"
+
+notarize() {
+    if [ -n "${APPLE_API_KEY_PATH:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+        xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+    elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+        xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait
+    else
+        return 1
+    fi
+}
+if [ "$IDENTITY" != "-" ]; then
+    codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+    if notarize "$DMG"; then
+        xcrun stapler staple "$DMG"
+    else
+        echo "warning: signed but not notarized (no Apple credentials in the environment)" >&2
+    fi
+fi
 echo "$APP"
-echo "$DIST/Lucida-$VERSION-macos.dmg"
+echo "$DMG"

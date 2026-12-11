@@ -1,0 +1,36 @@
+# Flatpak build: flatpak-builder --user --install build-dir packaging/linux/flatpak/app.lucida.Lucida.yml
+# (needs org.freedesktop.Sdk.Extension.rust-stable; network for cargo, or vendor the crates first).
+app-id: app.lucida.Lucida
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: lucida
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network
+  # Photos live everywhere: home, removable media for card import.
+  - --filesystem=home
+  - --filesystem=/media
+  - --filesystem=/run/media
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+modules:
+  - name: lucida
+    buildsystem: simple
+    build-commands:
+      - cargo build --release -p lucida
+      - install -Dm755 target/release/lucida /app/bin/lucida
+      - sed 's/^Icon=lucida$/Icon=app.lucida.Lucida/' packaging/linux/lucida.desktop > app.lucida.Lucida.desktop
+      - install -Dm644 app.lucida.Lucida.desktop /app/share/applications/app.lucida.Lucida.desktop
+      - install -Dm644 packaging/linux/app.lucida.Lucida.metainfo.xml /app/share/metainfo/app.lucida.Lucida.metainfo.xml
+      - install -Dm644 assets/icon-512.png /app/share/icons/hicolor/512x512/apps/app.lucida.Lucida.png
+    sources:
+      - type: dir
+        path: ../../..

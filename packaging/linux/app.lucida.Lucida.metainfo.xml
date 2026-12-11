@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.lucida.Lucida</id>
+  <name>Lucida</name>
+  <summary>Fast photo viewer, culler and metadata tagger</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <description>
+    <p>Browse folders of JPEG and RAW photos instantly using the previews cameras embed, rate and
+    label them, write IPTC captions and keywords, import from memory cards, find duplicates and
+    bursts, geotag on a map and export or print the selection.</p>
+  </description>
+  <launchable type="desktop-id">app.lucida.Lucida.desktop</launchable>
+  <categories><category>Graphics</category><category>Photography</category></categories>
+  <content_rating type="oars-1.1" />
+  <releases><release version="0.1.0" date="2026-12-11" /></releases>
+</component>

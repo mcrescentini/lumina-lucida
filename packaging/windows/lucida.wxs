@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lucida MSI (WiX Toolset v5: `dotnet tool install -g wix` and
+  `wix extension add -g WixToolset.UI.wixext/5.0.2`). Built by package.ps1:
+    wix build lucida.wxs -arch x64 -ext WixToolset.UI.wixext -d Version=0.1.0 -d BinDir=... -d IconPath=... -o Lucida.msi
+  Modelled on PhotoSplice's installer: per-machine install into Program Files, Start Menu shortcut,
+  Lucida offered under "Open with" for JPEG and RAW files and folders without taking over defaults.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Lucida" Manufacturer="Lucida" Version="$(var.Version)"
+      UpgradeCode="6E343AEE-BD78-4250-8DB6-B8403CF5C041" Scope="perMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="Lucida photo viewer and culler" Manufacturer="Lucida" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Lucida is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="LucidaIcon.exe" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="LucidaIcon.exe" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Lucida" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Lucida" Level="1">
+      <ComponentGroupRef Id="LucidaFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="LucidaFiles" Directory="INSTALLFOLDER">
+      <Component Id="LucidaApp" Guid="D0D90303-7461-4FC1-9D9E-292FC66C182E">
+        <File Id="LucidaExe" Source="$(var.BinDir)\lucida.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Lucida"
+              Description="Lucida photo viewer and culler" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
+              Icon="LucidaIcon.exe" IconIndex="0" />
+        </File>
+        <File Id="Notices" Source="$(var.BinDir)\THIRD-PARTY-NOTICES.md" />
+        <ProgId Id="Lucida.Image" Description="Image" Icon="LucidaExe" IconIndex="0" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Lucida.Image\shell\open\command" Value="&quot;[#LucidaExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jpg\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.jpeg\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.arw\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.raf\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cr2\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.cr3\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.nef\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.dng\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.orf\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.rw2\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.heic\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.tif\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.png\OpenWithProgids" Name="Lucida.Image" Value="" Type="string" />
+        <!-- "Open with Lucida" on folders. -->
+        <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\Lucida" Value="Apri con Lucida" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Directory\shell\Lucida\command" Value="&quot;[#LucidaExe]&quot; &quot;%1&quot;" Type="string" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
