@@ -93,6 +93,7 @@ pub fn shortcut(key: &str) -> Option<egui::KeyboardShortcut> {
 }
 
 /// Ids whose key, inside a text field, belongs to the field (select all, undo/redo of typing).
+#[cfg(target_os = "macos")]
 pub const TEXT_KEYS: &[&str] = &["select.all", "undo", "redo"];
 
 impl App {

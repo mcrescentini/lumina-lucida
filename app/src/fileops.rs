@@ -44,13 +44,17 @@ pub fn copy_verified(src: &Path, dst: &Path) -> io::Result<()> {
     let tmp = dst.with_file_name(format!(".{name}.lucida-tmp"));
     let res = (|| {
         std::fs::copy(src, &tmp)?;
-        std::fs::File::open(&tmp)?.sync_all()?;
+        {
+            // A writable handle: Windows refuses to flush (fsync) a file opened read-only.
+            let f = std::fs::File::options().write(true).open(&tmp)?;
+            // Keep the original modification time: photographers sort by it.
+            if let Ok(m) = std::fs::metadata(src).and_then(|m| m.modified()) {
+                let _ = f.set_modified(m);
+            }
+            f.sync_all()?;
+        }
         if std::fs::metadata(src)?.len() != std::fs::metadata(&tmp)?.len() || hash_file(src)? != hash_file(&tmp)? {
             return Err(io::Error::other(tx!("verifica della copia fallita", "copy verification failed")));
-        }
-        // Keep the original modification time: photographers sort by it.
-        if let Ok(m) = std::fs::metadata(src).and_then(|m| m.modified()) {
-            let _ = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(m));
         }
         std::fs::rename(&tmp, dst)
     })();
