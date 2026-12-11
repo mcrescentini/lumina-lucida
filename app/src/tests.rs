@@ -700,7 +700,8 @@ fn readme_screenshots() {
             let img = h.render().expect("render");
             img.save(Path::new(&out).join(format!("{lang}-{name}.png"))).unwrap();
         };
-        for a in ["view.grid", "tab.info", "first"] {
+        // Favourites rather than the folder tree: the tree would list whatever else is in /tmp.
+        for a in ["view.grid", "tab.favorites", "tab.info", "first"] {
             h.state_mut().act(a);
         }
         shot(&mut h, "grid", 5.0);
@@ -718,6 +719,15 @@ fn readme_screenshots() {
         h.state_mut().act("view.grid");
         h.state_mut().act("tab.map");
         shot(&mut h, "map", 8.0);
+        for a in ["tab.info", "select.all", "rename"] {
+            h.state_mut().act(a);
+        }
+        shot(&mut h, "rename", 2.0);
+        for a in ["dialogs.close", "export.preset 0"] {
+            h.state_mut().act(a);
+        }
+        shot(&mut h, "export", 2.0);
+        h.state_mut().act("dialogs.close");
     }
 }
 

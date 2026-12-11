@@ -256,6 +256,8 @@ pub struct App {
     script_selecting: bool,
     about_open: bool,
     settings_open: bool,
+    /// A Control-click turned into a right click is in progress (macOS).
+    ctrl_click: bool,
     renameui: renameui::RenameUi,
     exportui: exportui::ExportUi,
     nav: layout::NavUi,
@@ -310,6 +312,7 @@ impl App {
             "it" => false,
             _ => !crate::i18n::system_is_italian(),
         });
+        prefs.rename_spec.relocalize();
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx, prefs.light_theme);
         let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
@@ -357,6 +360,7 @@ impl App {
             script_selecting: false,
             about_open: false,
             settings_open: false,
+            ctrl_click: false,
             renameui: renameui::RenameUi::default(),
             exportui: exportui::ExportUi::default(),
             nav: layout::NavUi::default(),
@@ -1669,6 +1673,10 @@ impl eframe::App for App {
     /// Native menu clicks arrive here, before the frame: inside a text field the editing keys
     /// (select all, undo, redo) go back to the field, everything else runs as a menu command.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // macOS: Control-click is a right click (context menus), as in every Mac app.
+        if cfg!(target_os = "macos") {
+            ctrl_click_as_secondary(&mut raw.events, &mut self.ctrl_click);
+        }
         #[cfg(target_os = "macos")]
         if let Some(n) = &self.native {
             let typing = ctx.egui_wants_keyboard_input();
@@ -1757,3 +1765,36 @@ impl eframe::App for App {
     }
 }
 
+
+/// Turns primary-button presses made with Control (and not Command) into secondary presses, and the
+/// matching release too even if Control was let go first.
+fn ctrl_click_as_secondary(events: &mut [egui::Event], active: &mut bool) {
+    for e in events {
+        if let egui::Event::PointerButton { button, pressed, modifiers, .. } = e
+            && *button == egui::PointerButton::Primary
+        {
+            if *pressed && modifiers.ctrl && !modifiers.mac_cmd {
+                *active = true;
+            }
+            if *active {
+                *button = egui::PointerButton::Secondary;
+                if !*pressed {
+                    *active = false;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod ctrl_click_tests {
+    #[test]
+    fn control_click_becomes_right_click() {
+        let ev = |pressed, ctrl| egui::Event::PointerButton { pos: egui::pos2(1.0, 1.0), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers { ctrl, ..Default::default() } };
+        let mut active = false;
+        let mut events = vec![ev(true, true), ev(false, false), ev(true, false)];
+        super::ctrl_click_as_secondary(&mut events, &mut active);
+        let buttons: Vec<_> = events.iter().map(|e| if let egui::Event::PointerButton { button, .. } = e { *button } else { unreachable!() }).collect();
+        assert_eq!(buttons, [egui::PointerButton::Secondary, egui::PointerButton::Secondary, egui::PointerButton::Primary]);
+    }
+}

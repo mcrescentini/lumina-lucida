@@ -176,8 +176,8 @@ impl App {
                 let size = egui::vec2(w.trim().parse().map_err(|_| "larghezza")?, h.trim().parse().map_err(|_| "altezza")?);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
-            "tab.info" | "tab.metadata" | "tab.keywords" | "tab.map" => {
-                let p = super::layout::Pane::from_id(&id[4..]).ok_or("tab")?;
+            t if t.starts_with("tab.") && super::layout::Pane::from_id(&t[4..]).is_some() => {
+                let p = super::layout::Pane::from_id(&t[4..]).ok_or("tab")?;
                 self.focus_pane(p);
             }
             "pane" => {
@@ -398,6 +398,11 @@ impl App {
                 self.scroll_grid = true;
             }
             "dirs" => self.prefs.show_dirs = !self.prefs.show_dirs,
+            "dialogs.close" => {
+                self.renameui.open = false;
+                self.output.open = None;
+                self.settings_open = false;
+            }
             "export.preset" => {
                 let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;
                 let p = self.all_export_presets().get(n).cloned().ok_or("preset")?;

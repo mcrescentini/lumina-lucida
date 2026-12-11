@@ -174,6 +174,18 @@ impl Default for Spec {
     }
 }
 
+impl Spec {
+    /// The default prefix was translated before the language was known (settings are read
+    /// first): put it in the current language if the user has not changed it.
+    pub fn relocalize(&mut self) {
+        if let Some(Token::Text(t)) = self.tokens.first_mut()
+            && (t == "Progetto_" || t == "Project_")
+        {
+            *t = tx!("Progetto_", "Project_").into();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Preset {
     pub name: String,

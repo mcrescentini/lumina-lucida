@@ -852,3 +852,38 @@ impl App {
         p.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 30.0), galley, theme::TEXT());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Moving, closing and reopening panels, and the layout surviving a save/load (settings and
+    /// workspaces are stored as JSON).
+    #[test]
+    fn layout_edits_and_round_trip() {
+        let mut l = PanelLayout::default();
+        l.move_to(Pane::Map, 0);
+        assert_eq!(l.groups[0], [Pane::Favorites, Pane::Folders, Pane::Map]);
+        assert!(!l.groups[3].contains(&Pane::Map));
+        assert_eq!(l.shown(0), Some(Pane::Map));
+        l.toggle(Pane::Filter);
+        assert!(!l.contains(Pane::Filter));
+        assert_eq!(l.focus(Pane::Filter), Pane::Filter.home());
+        assert!(l.contains(Pane::Filter));
+        let json = serde_json::to_string(&l).unwrap();
+        let back: PanelLayout = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, l);
+        // Settings from before panel layouts load with the default.
+        let old: PanelLayout = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, PanelLayout::default());
+        // Every built-in workspace keeps its layout and grid style through JSON.
+        for w in super::super::workspace::builtin() {
+            let back: super::super::workspace::Workspace = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+            assert_eq!((back.layout, back.style), (w.layout.clone(), w.style), "{}", w.name);
+        }
+        // Every pane id parses back.
+        for p in [Pane::Favorites, Pane::Folders, Pane::Filter, Pane::Collections, Pane::Sort, Pane::Export, Pane::Preview, Pane::Info, Pane::Metadata, Pane::Keywords, Pane::Map] {
+            assert_eq!(Pane::from_id(p.id()), Some(p));
+        }
+    }
+}

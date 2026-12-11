@@ -30,6 +30,13 @@ DirectX 12) per disegnare l'interfaccia.
 
 ## Funzioni
 
+**Interfaccia come Adobe Bridge**
+- Barra dei menu standard (nativa su macOS), menu contestuali su foto, cartelle, campi e keyword
+- Pannelli a schede spostabili tra i quattro gruppi (Preferiti, Cartelle, Filtro, Raccolte, Esporta,
+  Anteprima, Info, Metadati, Parole chiave, Mappa), spazi di lavoro, barra del percorso con avanti/indietro
+- Miniature, Dettagli o Elenco; pannello **Filtro** a faccette con conteggi (tipo, stelle, etichette,
+  keyword, date, fotocamera, obiettivo, ISO, focale, diaframma, tempo)
+
 **Visualizzazione**
 - Griglia di miniature, visore con zoom fino al 100% e filmstrip, schermo intero, slideshow
 - Confronto di 2–4 foto con zoom sincronizzato, lente al 100%
@@ -41,7 +48,8 @@ DirectX 12) per disegnare l'interfaccia.
 **RAW e formati**
 - Anteprime incorporate di Sony, Fujifilm, Canon, Nikon, Olympus/OM, Panasonic, DNG e altri
 - Sviluppo automatico del RAW quando l'anteprima è piccola (es. DNG dei droni DJI, vecchie Sony)
-- JPEG, HEIC, JPEG XL, PNG, TIFF, WebP e GIF animati, PSD/PSB, PDF, SVG, EXR, FITS, DDS, foto 3D MPO/JPS,
+- HEIC/HEIF dell'iPhone con decoder Rust: rotazioni, Display P3 → sRGB, miniature incorporate, EXIF/GPS e XMP
+- JPEG, JPEG XL, PNG, TIFF, WebP e GIF animati, PSD/PSB, PDF, SVG, EXR, FITS, DDS, foto 3D MPO/JPS,
   archivi ZIP/CBZ, fotogrammi dei video
 
 **Selezione e metadati**
@@ -56,20 +64,29 @@ DirectX 12) per disegnare l'interfaccia.
 
 **File, ricerca, luoghi**
 - Importazione da scheda con rinomina, cartelle per data, backup e modello IPTC
-- Copia/sposta/rinomina a gruppi RAW+JPEG+XMP, smistamento con un tasto, collezioni
+- Copia/sposta a gruppi RAW+JPEG+XMP, smistamento con un tasto, collezioni
+- **Rinomina in batch** come Bridge: testo, data e ora, numero o lettera di sequenza, metadati, nome
+  cartella, sostituzione; nome originale conservato nell'XMP, compatibilità Windows/macOS/Unix, anteprima
 - Indice di ricerca, ricerche salvate, duplicati, scatti simili e raffiche con lo scatto più nitido suggerito
 - Mappa OpenStreetMap, geotag da clic o traccia GPX, correzione dell'ora, luogo dalle coordinate
 
 ![Mappa](docs/screenshots/it-map.jpg)
 
+![Rinomina in batch](docs/screenshots/it-rename.jpg)
+
 **Output e automazione**
-- Esportazione JPEG/PNG/TIFF con ridimensionamento, nitidezza e filigrana, contact sheet PDF, stampa,
-  galleria web
+- **Esporta** come Bridge: predefiniti, posizione originale o cartella, sottocartella, nomi in conflitto,
+  JPEG (qualità 0–12)/PNG/TIFF, lato lungo/corto, adatta, scala in px, cm o pollici con PPI, metodo di
+  ricampionamento, rimozione della posizione, modello e parole chiave aggiuntive
+- Predefinito **HEIC → JPEG** ed esportazione rapida in background trascinando le foto su un predefinito
+- Nitidezza e filigrana, contact sheet PDF, stampa, galleria web
 - Palette comandi, scorciatoie personalizzabili, spazi di lavoro, script Rhai, controllo remoto da
   riga di comando, cartella attiva per lo scatto tethered
 - Interfaccia in italiano e inglese, tema scuro e chiaro, modalità portabile
 
 ![Metadati](docs/screenshots/it-metadata.jpg)
+
+![Esporta](docs/screenshots/it-export.jpg)
 
 ## Compilare e avviare
 
@@ -92,6 +109,7 @@ lucida --remote rating.set 3       # comanda un Lucida già aperto (qualsiasi az
 lucida --remote list               # foto mostrate
 lucida cache maintain <cartella>   # prepara le miniature
 lucida index <cartella>            # aggiunge una cartella all'indice di ricerca
+lucida convert --to jpg <file|cartella…>   # HEIC → JPEG (--quality 0-12, --long-side, --out)
 ```
 
 ## Tasti principali

@@ -30,6 +30,13 @@ DirectX 12).
 
 ## Features
 
+**An Adobe Bridge-like interface**
+- Standard menu bar (native on macOS), context menus on photos, folders, fields and keywords
+- Tabbed panels movable between four groups (Favorites, Folders, Filter, Collections, Export, Preview,
+  Info, Metadata, Keywords, Map), workspaces, path bar with back/forward
+- Thumbnails, Details or List; faceted **Filter** panel with counts (kind, rating, label, keywords, dates,
+  camera, lens, ISO, focal length, aperture, shutter speed)
+
 **Viewing**
 - Thumbnail grid, viewer with zoom up to 100% and filmstrip, full screen, slideshow
 - Compare 2–4 photos with synchronised zoom, 100% loupe
@@ -41,7 +48,8 @@ DirectX 12).
 **RAW and formats**
 - Embedded previews from Sony, Fujifilm, Canon, Nikon, Olympus/OM, Panasonic, DNG and more
 - Automatic RAW development when the preview is small (e.g. DJI drone DNGs, older Sony bodies)
-- JPEG, HEIC, JPEG XL, PNG, TIFF, WebP and animated GIF, PSD/PSB, PDF, SVG, EXR, FITS, DDS, MPO/JPS 3D
+- iPhone HEIC/HEIF with a Rust decoder: rotations, Display P3 → sRGB, embedded thumbnails, EXIF/GPS and XMP
+- JPEG, JPEG XL, PNG, TIFF, WebP and animated GIF, PSD/PSB, PDF, SVG, EXR, FITS, DDS, MPO/JPS 3D
   photos, ZIP/CBZ archives, video poster frames
 
 **Culling and metadata**
@@ -56,19 +64,29 @@ DirectX 12).
 
 **Files, search, places**
 - Card import with renaming, dated folders, backup and an IPTC template
-- Copy/move/rename RAW+JPEG+XMP groups, one-key Sort Manager, collections
+- Copy/move RAW+JPEG+XMP groups, one-key Sort Manager, collections
+- Bridge-style **Batch Rename**: text, date/time, sequence number or letter, metadata, folder name, string
+  substitution; original name preserved in XMP, Windows/macOS/Unix compatibility, preview
 - Search index, saved searches, duplicates, similar shots and bursts with the sharpest one suggested
 - OpenStreetMap map, geotagging by click or GPX track, capture time correction, place names from GPS
 
 ![Map](docs/screenshots/en-map.jpg)
 
+![Batch Rename](docs/screenshots/en-rename.jpg)
+
 **Output and automation**
-- JPEG/PNG/TIFF export with resizing, sharpening and watermark, PDF contact sheets, printing, web gallery
+- Bridge-style **Export**: presets, original location or a folder, subfolder, name conflicts, JPEG (quality
+  0–12)/PNG/TIFF, long/short side, fit, scale in px, cm or inches with PPI, resampling method, location
+  removal, metadata template and extra keywords
+- **HEIC → JPEG** preset and background quick export by dropping photos on a preset
+- Sharpening and watermark, PDF contact sheets, printing, web gallery
 - Command palette, custom shortcuts, workspaces, Rhai scripts, command-line remote control, hot folder
   for tethered shooting
 - Italian and English interface, dark and light themes, portable mode
 
 ![Metadata](docs/screenshots/en-metadata.jpg)
+
+![Export](docs/screenshots/en-export.jpg)
 
 ## Build and run
 
@@ -91,6 +109,7 @@ lucida --remote rating.set 3       # control a running Lucida (any palette actio
 lucida --remote list               # photos shown
 lucida cache maintain <folder>     # build thumbnails ahead of time
 lucida index <folder>              # add a folder tree to the search index
+lucida convert --to jpg <file|folder…>   # HEIC → JPEG (--quality 0-12, --long-side, --out)
 ```
 
 ## Main keys
