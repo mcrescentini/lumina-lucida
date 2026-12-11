@@ -97,8 +97,10 @@ impl App {
     pub(super) fn diagnostics(&self) -> String {
         let display = self.display_now.and_then(|(id, _)| self.displays.iter().find(|d| d.id == id)).and_then(|d| d.profile_name.clone()).unwrap_or_else(|| "sRGB".into());
         format!(
-            "Lucida {}\nOS: {} {}\nLanguage: {}\nDisplay profile: {display}\nPhotos in folder: {}\nPortable: {}",
+            "Lucida {} (build {} {})\nOS: {} {}\nLanguage: {}\nDisplay profile: {display}\nPhotos in folder: {}\nPortable: {}",
             env!("CARGO_PKG_VERSION"),
+            env!("LUCIDA_COMMIT"),
+            env!("LUCIDA_BUILD_DATE"),
             std::env::consts::OS,
             std::env::consts::ARCH,
             self.prefs.language,

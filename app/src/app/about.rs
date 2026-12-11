@@ -59,7 +59,15 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.label(RichText::new("Lucida").size(26.0).strong().color(theme::TEXT()));
-                    ui.label(dim(tf!("Versione {}", "Version {}", env!("CARGO_PKG_VERSION"))));
+                    // Version badge, then the exact build (useful in bug reports).
+                    let text = tf!("Versione {}", "Version {}", env!("CARGO_PKG_VERSION"));
+                    let galley = ui.painter().layout_no_wrap(text, egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE);
+                    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(20.0, 6.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), theme::ACCENT());
+                    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+                    let commit = env!("LUCIDA_COMMIT");
+                    let build = if commit.is_empty() { tf!("compilata il {}", "built on {}", env!("LUCIDA_BUILD_DATE")) } else { tf!("build {commit} · {}", "build {commit} · {}", env!("LUCIDA_BUILD_DATE")) };
+                    ui.label(dim(build));
                     ui.add_space(4.0);
                     ui.label(tx!("Visualizzatore, selezione e metadati per foto JPEG, RAW e HEIC.", "Viewer, culling and metadata for JPEG, RAW and HEIC photos."));
                     ui.label(dim(tx!("Interamente in Rust · macOS, Windows, Linux", "Entirely in Rust · macOS, Windows, Linux")));
