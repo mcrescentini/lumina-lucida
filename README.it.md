@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="README.md">English</a> ·
+  <a href="#scarica"><strong>Scarica</strong></a> ·
   <a href="#funzioni">Funzioni</a> ·
   <a href="#compilare-e-avviare">Compilare</a> ·
   <a href="#tasti-principali">Tasti</a> ·
@@ -27,6 +28,24 @@ standard** leggibile da Lightroom, Bridge, Capture One e Photo Mechanic, e usa l
 DirectX 12) per disegnare l'interfaccia.
 
 ![Griglia](docs/screenshots/it-grid.jpg)
+
+## Scarica
+
+**[⬇ Scarica l'ultima versione](https://github.com/mcrescentini/lumina-lucida/releases/latest)**
+
+| Sistema | File da scaricare |
+|:--|:--|
+| macOS (Apple Silicon e Intel) | `Lucida-…-macos.dmg` |
+| Windows 10/11 (64 bit) | `Lucida-…-windows-x64.msi` (installer) oppure `.zip` (portabile, senza installazione) |
+| Ubuntu, Debian, Mint | `lucida_…_amd64.deb` |
+| Fedora, openSUSE | `lucida-…x86_64.rpm` |
+| Altre distribuzioni Linux | `lucida-…-linux-x86_64.tar.gz` |
+
+I pacchetti non sono ancora firmati digitalmente. La prima volta che apri Lucida:
+- **macOS**: se viene bloccata, vai in *Impostazioni di Sistema → Privacy e sicurezza* e premi **Apri comunque**.
+- **Windows**: sull'avviso di SmartScreen premi **Ulteriori informazioni → Esegui comunque**.
+
+Tutte le versioni: [Releases](https://github.com/mcrescentini/lumina-lucida/releases).
 
 ## Funzioni
 

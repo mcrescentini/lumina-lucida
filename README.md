@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="README.it.md">Italiano</a> ·
+  <a href="#download"><strong>Download</strong></a> ·
   <a href="#features">Features</a> ·
   <a href="#build-and-run">Build</a> ·
   <a href="#main-keys">Keys</a> ·
@@ -27,6 +28,24 @@ Lightroom, Bridge, Capture One and Photo Mechanic; the interface is drawn on the
 DirectX 12).
 
 ![Grid](docs/screenshots/en-grid.jpg)
+
+## Download
+
+**[⬇ Download the latest version](https://github.com/mcrescentini/lumina-lucida/releases/latest)**
+
+| System | File to download |
+|:--|:--|
+| macOS (Apple Silicon and Intel) | `Lucida-…-macos.dmg` |
+| Windows 10/11 (64-bit) | `Lucida-…-windows-x64.msi` (installer) or `.zip` (portable, no install) |
+| Ubuntu, Debian, Mint | `lucida_…_amd64.deb` |
+| Fedora, openSUSE | `lucida-…x86_64.rpm` |
+| Other Linux | `lucida-…-linux-x86_64.tar.gz` |
+
+The packages are not code-signed yet. The first time you open Lucida:
+- **macOS**: if it is blocked, go to *System Settings → Privacy & Security* and click **Open Anyway**.
+- **Windows**: on the SmartScreen warning click **More info → Run anyway**.
+
+All versions: [Releases](https://github.com/mcrescentini/lumina-lucida/releases).
 
 ## Features
 
