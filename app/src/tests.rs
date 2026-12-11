@@ -720,3 +720,22 @@ fn readme_screenshots() {
         shot(&mut h, "map", 8.0);
     }
 }
+
+/// Real HEIC from $LUCIDA_HEIC (e.g. made by macOS sips or an iPhone): decode, orientation, EXIF.
+#[test]
+fn heic_probe() {
+    let Ok(p) = std::env::var("LUCIDA_HEIC") else { return };
+    let p = Path::new(&p);
+    let t = std::time::Instant::now();
+    let th = decode::thumb(p);
+    let t_thumb = t.elapsed();
+    let t = std::time::Instant::now();
+    let f = decode::full(p);
+    println!("thumb: {:?} in {t_thumb:?}", th.as_ref().map(|t| (t.image.size, t.orientation)));
+    match f {
+        Ok(f) => println!("full: {:?} orient {} in {:?} source {} exif {:?}", f.size, f.orientation, t.elapsed(), f.source, f.exif),
+        Err(e) => println!("full error: {e}"),
+    }
+    let item = catalog::group([p.to_path_buf()]).remove(0);
+    println!("scan: {:?}", meta::read_scan(&item));
+}
