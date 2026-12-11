@@ -144,6 +144,8 @@ struct Thumb {
 struct Full {
     screen: TextureHandle,
     full: Option<TextureHandle>,
+    /// Smaller levels, largest first.
+    levels: Vec<TextureHandle>,
     clip: TextureHandle,
     peak: TextureHandle,
     hist: Box<[[u32; 256]; 4]>,
@@ -460,6 +462,12 @@ impl App {
             let Ok(done) = self.loader.rx.try_recv() else { break };
             match done {
                 Done::Thumb { epoch, idx, data } if epoch == self.epoch => self.add_thumb(ctx, idx, data),
+                Done::Placeholder { epoch, idx, data } if epoch == self.epoch && !self.thumbs.contains_key(&idx) => {
+                    // Keep the request pending: the real thumbnail replaces this one.
+                    let size = data.image.size;
+                    let tex = ctx.load_texture(format!("thumb-{idx}"), data.image, TextureOptions::LINEAR);
+                    self.thumbs.insert(idx, Thumb { tex, orientation: data.orientation, size });
+                }
                 Done::Full { epoch, idx, data } if epoch == self.epoch => self.add_full(ctx, idx, *data),
                 Done::Meta { epoch, idx, meta, date, gps } if epoch == self.epoch => {
                     if let Some(g) = gps {
@@ -620,9 +628,10 @@ impl App {
         }
         let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
         let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
+        let levels = data.levels.into_iter().enumerate().map(|(n, l)| ctx.load_texture(format!("lvl{n}-{idx}"), l, TextureOptions::LINEAR)).collect();
         let clip = ctx.load_texture(format!("clip-{idx}"), data.clipping, TextureOptions::NEAREST);
         let peak = ctx.load_texture(format!("peak-{idx}"), data.peaking, TextureOptions::LINEAR);
-        self.fulls.insert(idx, Full { screen, full, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
+        self.fulls.insert(idx, Full { screen, full, levels, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
     }
 
     fn want_thumb(&mut self, idx: usize) {

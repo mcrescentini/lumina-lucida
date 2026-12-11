@@ -13,11 +13,15 @@ impl App {
     /// Draws a decoded image into `img_rect`, picking the texture level and adding overlays.
     pub(super) fn draw_full(&self, painter: &Painter, idx: usize, full: &Full, img_rect: Rect, ppp: f32) {
         let o = ov(&self.metas, idx, full.orientation);
-        let screen_long = full.screen.size()[0].max(full.screen.size()[1]) as f32;
-        let tex = match &full.full {
-            Some(f) if img_rect.width().max(img_rect.height()) * ppp > screen_long * 1.02 => f,
-            _ => &full.screen,
-        };
+        // The smallest level that still has at least as many pixels as shown (a mip pick).
+        let shown = img_rect.width().max(img_rect.height()) * ppp;
+        let long = |t: &egui::TextureHandle| t.size()[0].max(t.size()[1]) as f32;
+        let mut tex = full.full.as_ref().filter(|_| shown > long(&full.screen) * 1.02).unwrap_or(&full.screen);
+        for l in &full.levels {
+            if long(l) >= shown * 0.95 {
+                tex = l;
+            }
+        }
         paint::image(painter, tex.id(), img_rect, o, Color32::WHITE);
         if self.show_clip {
             paint::image(painter, full.clip.id(), img_rect, o, Color32::WHITE);

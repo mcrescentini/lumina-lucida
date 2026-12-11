@@ -465,3 +465,51 @@ fn make_interop_folder() {
         }
     }
 }
+
+
+#[test]
+fn quick_exif_thumbnail_from_user_files() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    for f in ["MCF43727.JPG", "MCF43727.RAF"] {
+        let p = src.join(f);
+        if !p.exists() {
+            return;
+        }
+        let t = std::time::Instant::now();
+        let q = decode::quick_thumb(&p).expect("EXIF thumbnail");
+        println!("{f}: EXIF thumbnail {:?} in {:?}", q.image.size, t.elapsed());
+        assert!(q.image.size[0] >= 120);
+    }
+}
+
+/// Timings on the user's folder (release: `cargo test --release bench_user -- --nocapture`).
+#[test]
+fn bench_user_folder() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rawwe");
+    let Ok(scan) = catalog::scan(&src) else { return };
+    let items = scan.items;
+    let t = std::time::Instant::now();
+    let q: usize = items.iter().filter(|i| decode::quick_thumb(i.display()).is_some()).count();
+    let quick = t.elapsed();
+    let t = std::time::Instant::now();
+    for i in &items {
+        let _ = decode::thumb(i.display()).unwrap();
+    }
+    let thumbs = t.elapsed();
+    let cache = tempfile::tempdir().unwrap();
+    for i in &items {
+        let _ = crate::cache::thumb(Some(cache.path()), i.display()).unwrap();
+    }
+    let t = std::time::Instant::now();
+    for i in &items {
+        let _ = crate::cache::thumb(Some(cache.path()), i.display()).unwrap();
+    }
+    let cached = t.elapsed();
+    let t = std::time::Instant::now();
+    for i in &items {
+        let _ = decode::full(i.display()).unwrap();
+    }
+    let fulls = t.elapsed();
+    let n = items.len() as u32;
+    println!("{n} photos (1 thread): EXIF placeholders {q} in {quick:?} | thumbnails cold {:?}/photo, cached {:?}/photo | full view {:?}/photo", thumbs / n, cached / n, fulls / n);
+}

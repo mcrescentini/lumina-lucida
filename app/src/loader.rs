@@ -27,6 +27,8 @@ struct Job {
 
 pub enum Done {
     Thumb { epoch: u64, idx: usize, data: ThumbData },
+    /// Low-resolution placeholder (EXIF thumbnail) while the real thumbnail is decoded.
+    Placeholder { epoch: u64, idx: usize, data: ThumbData },
     Full { epoch: u64, idx: usize, data: Box<FullData> },
     Meta { epoch: u64, idx: usize, meta: Meta, date: Option<String>, gps: Option<crate::geo::Gps> },
     Failed { epoch: u64, idx: usize, kind: Kind, err: String },
@@ -37,6 +39,8 @@ struct Queue {
     epoch: u64,
     full: Vec<Job>,
     thumbs: Vec<Job>,
+    /// EXIF placeholders, served by their own thread so they never wait behind real decodes.
+    quick: Vec<Job>,
 }
 
 pub struct Loader {
@@ -61,6 +65,13 @@ impl Loader {
                 .spawn(move || worker(&q, &tx, &ctx, cache_dir.as_deref()))
                 .expect("spawn decode worker");
         }
+        {
+            let q = q.clone();
+            let tx = tx.clone();
+            let ctx = ctx.clone();
+            let cache_dir = cache_dir.clone();
+            std::thread::Builder::new().name("placeholders".into()).spawn(move || quick_worker(&q, &tx, &ctx, cache_dir.as_deref())).expect("spawn placeholder worker");
+        }
         Self { q, tx, rx, ctx }
     }
 
@@ -74,10 +85,15 @@ impl Loader {
         q.epoch = epoch;
         q.full.clear();
         q.thumbs.clear();
+        q.quick.clear();
     }
 
     pub fn want(&self, epoch: u64, idx: usize, path: PathBuf, kind: Kind) {
         let mut q = self.lock();
+        if kind == Kind::Thumb {
+            q.quick.retain(|j| j.idx != idx);
+            q.quick.push(Job { epoch, idx, path: path.clone(), kind });
+        }
         let list = match kind {
             Kind::Full | Kind::Develop => &mut q.full,
             Kind::Thumb => &mut q.thumbs,
@@ -85,7 +101,7 @@ impl Loader {
         list.retain(|j| j.idx != idx);
         list.push(Job { epoch, idx, path, kind });
         drop(q);
-        self.q.1.notify_one();
+        self.q.1.notify_all();
     }
 
     /// Keeps only the queued full-image jobs the viewer still wants. Returns the dropped indices.
@@ -122,6 +138,33 @@ impl Loader {
             }
             ctx.request_repaint();
         });
+    }
+}
+
+fn quick_worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context, cache_dir: Option<&std::path::Path>) {
+    loop {
+        let job = {
+            let mut g = q.0.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(j) = g.quick.pop() {
+                    if j.epoch == g.epoch {
+                        break j;
+                    }
+                    continue;
+                }
+                g = q.1.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        // Already cached thumbnails come quickly anyway: no placeholder needed.
+        if cache_dir.is_some_and(|d| crate::cache::key(&job.path).is_some_and(|k| d.join(&k[..2]).join(format!("{k}.lth")).exists())) {
+            continue;
+        }
+        if let Ok(Some(data)) = std::panic::catch_unwind(|| decode::quick_thumb(&job.path)) {
+            if tx.send(Done::Placeholder { epoch: job.epoch, idx: job.idx, data }).is_err() {
+                return;
+            }
+            ctx.request_repaint();
+        }
     }
 }
 

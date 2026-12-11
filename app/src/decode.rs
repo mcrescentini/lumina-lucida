@@ -36,6 +36,9 @@ pub struct FullData {
     pub screen: ColorImage,
     /// Present only when the source is larger than the screen level.
     pub full: Option<ColorImage>,
+    /// Smaller copies of the screen level (halving each time down to ~700 px): a CPU mip chain,
+    /// so a photo shown small stays smooth (wgpu textures in egui have no mipmaps).
+    pub levels: Vec<ColorImage>,
     pub orientation: u8,
     /// Decoded source size in pixels (before orientation).
     pub size: [usize; 2],
@@ -390,6 +393,31 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
     }
 }
 
+/// The tiny thumbnail cameras store in the EXIF of a JPEG (and of a RAF's embedded JPEG), shown
+/// instantly while the real thumbnail is decoded. Reads only the first bytes of the file.
+pub fn quick_thumb(path: &Path) -> Option<ThumbData> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(1 << 20).read_to_end(&mut head).ok()?;
+    let jpeg: &[u8] = if catalog::is_jpeg(path) {
+        &head
+    } else if head.starts_with(b"FUJIFILMCCD-RAW") {
+        // RAF: big-endian offset of the embedded JPEG at byte 84.
+        let off = u32::from_be_bytes(head.get(84..88)?.try_into().ok()?) as usize;
+        head.get(off..)?
+    } else {
+        return None;
+    };
+    let e = exif::Reader::new().read_from_container(&mut Cursor::new(jpeg)).ok()?;
+    let off = e.get_field(exif::Tag::JPEGInterchangeFormat, exif::In::THUMBNAIL)?.value.get_uint(0)? as usize;
+    let len = e.get_field(exif::Tag::JPEGInterchangeFormatLength, exif::In::THUMBNAIL)?.value.get_uint(0)? as usize;
+    let thumb = e.buf().get(off..off.checked_add(len)?)?;
+    let mut rgb = decode_jpeg(thumb).ok()?;
+    let orientation = e.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)).map(|o| o as u8).unwrap_or(1);
+    to_display(&mut rgb);
+    Some(ThumbData { image: to_color(&rgb), orientation })
+}
+
 /// Full-resolution source pixels and the file's orientation (export, print).
 pub fn source_rgb(path: &Path) -> Result<(Rgb, u8), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -453,18 +481,26 @@ fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, Str
     let histogram = histogram(&small);
     let clipping = clipping_overlay(&small);
     let peaking = peaking_overlay(&small);
-    let (screen, full) = if long > SCREEN_PX {
+    let (screen_rgb, full) = if long > SCREEN_PX {
         let mut full_rgb = fit(rgb, MAX_TEXTURE_PX);
         let mut screen_rgb = fit(Rgb { w: full_rgb.w, h: full_rgb.h, px: full_rgb.px.clone() }, SCREEN_PX);
         to_display(&mut full_rgb);
         to_display(&mut screen_rgb);
-        (to_color(&screen_rgb), Some(to_color(&full_rgb)))
+        (screen_rgb, Some(to_color(&full_rgb)))
     } else {
         let mut rgb = rgb;
         to_display(&mut rgb);
-        (to_color(&rgb), None)
+        (rgb, None)
     };
-    Ok(FullData { screen, full, orientation, size, source, exif, histogram, clipping, peaking })
+    let mut levels = Vec::new();
+    let mut cur = screen_rgb.w.max(screen_rgb.h) as u32 / 2;
+    while cur >= 700 {
+        let l = fit(Rgb { w: screen_rgb.w, h: screen_rgb.h, px: screen_rgb.px.clone() }, cur);
+        levels.push(to_color(&l));
+        cur /= 2;
+    }
+    let screen = to_color(&screen_rgb);
+    Ok(FullData { screen, full, levels, orientation, size, source, exif, histogram, clipping, peaking })
 }
 
 /// The handful of EXIF fields a photographer looks at while culling.
