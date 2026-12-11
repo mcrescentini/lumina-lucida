@@ -1,5 +1,8 @@
 //! Lucida: fast photo culler and metadata tagger for JPEG and RAW files.
 
+#[macro_use]
+mod i18n;
+
 mod app;
 mod cache;
 mod catalog;

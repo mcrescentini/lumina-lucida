@@ -114,10 +114,10 @@ impl App {
                 Err(e) => errors.push(e),
             }
         }
-        let verb = if copy { "copiate" } else { "spostate" };
+        let verb = if copy { tx!("copiate", "copied") } else { tx!("spostate", "moved") };
         self.status = match errors.first() {
-            Some(e) => format!("{} errori: {e}", errors.len()),
-            None => format!("{} foto {verb} in {}", items.len(), dest.display()),
+            Some(e) => tf!("{} errori: {e}", "{} errors: {e}", errors.len()),
+            None => tf!("{} foto {verb} in {}", "{} photos {verb} to {}", items.len(), dest.display()),
         };
         if !all.is_empty() {
             self.undo.push(Action::Files(all));
@@ -137,11 +137,11 @@ impl App {
         for it in &items {
             match fileops::trash_item(it) {
                 Ok(()) => n += 1,
-                Err(e) => self.status = format!("Cestino: {e}"),
+                Err(e) => self.status = tf!("Cestino: {e}", "Trash: {e}"),
             }
         }
         if n > 0 {
-            self.status = format!("{n} foto spostate nel cestino");
+            self.status = tf!("{n} foto spostate nel cestino", "{n} photos moved to trash");
         }
         self.reload_folder(next);
     }
@@ -182,7 +182,7 @@ impl App {
         match program {
             Some((p, args)) => {
                 if let Err(e) = launch(&p, &args, &files) {
-                    self.status = format!("Impossibile avviare {p}: {e}");
+                    self.status = tf!("Impossibile avviare {p}: {e}", "Cannot start {p}: {e}");
                 }
             }
             None => {
@@ -200,12 +200,12 @@ impl App {
         if files.is_empty() {
             return;
         }
-        let Some(path) = rfd::FileDialog::new().add_filter("Collezione Lucida", &["lucida-collection"]).set_file_name("Collezione.lucida-collection").save_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter(tx!("Collezione Lucida", "Lucida collection"), &["lucida-collection"]).set_file_name("Collezione.lucida-collection").save_file() else { return };
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let json = serde_json::to_string_pretty(&CollectionFile { name, files }).unwrap_or_default();
         self.status = match crate::writer::atomic_write(&path, json.as_bytes()).or_else(|_| std::fs::write(&path, &json).map_err(|e| e.to_string())) {
-            Ok(()) => format!("Collezione salvata: {}", path.display()),
-            Err(e) => format!("Collezione non salvata: {e}"),
+            Ok(()) => tf!("Collezione salvata: {}", "Collection saved: {}", path.display()),
+            Err(e) => tf!("Collezione non salvata: {e}", "Collection not saved: {e}"),
         };
     }
 
@@ -214,15 +214,15 @@ impl App {
         match extract_archive(path) {
             Ok((dir, n)) => {
                 self.open_folder(dir, None);
-                self.collection = Some(format!("Archivio: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
-                self.status = format!("{n} immagini dall'archivio (copie di sola lettura in cache)");
+                self.collection = Some(tf!("Archivio: {}", "Archive: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                self.status = tf!("{n} immagini dall'archivio (copie di sola lettura in cache)", "{n} images from the archive (read-only copies in the cache)");
             }
-            Err(e) => self.status = format!("Archivio: {e}"),
+            Err(e) => self.status = tf!("Archivio: {e}", "Archive: {e}"),
         }
     }
 
     fn open_collection(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Collezione Lucida", &["lucida-collection", "gqv"]).pick_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter(tx!("Collezione Lucida", "Lucida collection"), &["lucida-collection", "gqv"]).pick_file() else { return };
         let Ok(text) = std::fs::read_to_string(&path) else { return };
         let files: Vec<PathBuf> = if catalog::ext_of(&path) == "gqv" {
             // Geeqie collections: one quoted path per line.
@@ -241,64 +241,77 @@ impl App {
     pub(super) fn menus(&mut self, ui: &mut Ui) {
         let has = self.current().is_some();
         ui.menu_button("File", |ui| {
-            if ui.button("Apri cartella…   Cmd+O").clicked() {
+            if ui.button(tx!("Apri cartella…   Cmd+O", "Open folder…   Cmd+O")).clicked() {
                 self.pick_folder();
             }
-            if ui.button("Ricerca…   Cmd+F").clicked() {
+            if ui.button(tx!("Ricerca…   Cmd+F", "Search…   Cmd+F")).clicked() {
                 self.search.open = true;
             }
-            if ui.button("Duplicati, simili e raffiche…").clicked() {
+            if ui.button(tx!("Duplicati, simili e raffiche…", "Duplicates, similar and bursts…")).clicked() {
                 self.dupes.open = true;
             }
-            if ui.button("Importa da scheda…   Cmd+Maiusc+I").clicked() {
+            if ui.button(tx!("Importa da scheda…   Cmd+Maiusc+I", "Import from card…   Cmd+Shift+I")).clicked() {
                 self.open_ingest();
             }
             ui.separator();
-            if ui.add_enabled(has, egui::Button::new("Esporta…   Cmd+Maiusc+E")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Esporta…   Cmd+Maiusc+E", "Export…   Cmd+Shift+E"))).clicked() {
                 self.output.open = Some(super::outputui::Task::Export);
             }
             if ui.add_enabled(has, egui::Button::new("Contact sheet PDF…")).clicked() {
                 self.output.open = Some(super::outputui::Task::Sheet);
             }
-            if ui.add_enabled(has, egui::Button::new("Galleria web…")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Galleria web…", "Web gallery…"))).clicked() {
                 self.output.open = Some(super::outputui::Task::Gallery);
             }
-            if ui.add_enabled(has, egui::Button::new("Stampa…   Cmd+P")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Stampa…   Cmd+P", "Print…   Cmd+P"))).clicked() {
                 let ctx = ui.ctx().clone();
                 self.print(&ctx);
             }
             ui.separator();
-            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new("Salva selezione come collezione…")).clicked() {
+            if ui.add_enabled(!self.selection.is_empty(), egui::Button::new(tx!("Salva selezione come collezione…", "Save selection as collection…"))).clicked() {
                 self.save_collection();
             }
-            if ui.button("Apri collezione…").clicked() {
+            if ui.button(tx!("Apri collezione…", "Open collection…")).clicked() {
                 self.open_collection();
             }
-            if ui.button("Apri archivio ZIP/CBZ…").clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("Archivi", &["zip", "cbz"]).pick_file()
+            if ui.button(tx!("Apri archivio ZIP/CBZ…", "Open ZIP/CBZ archive…")).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter(tx!("Archivi", "Archives"), &["zip", "cbz"]).pick_file()
             {
                 self.open_archive(&p);
             }
         });
-        ui.menu_button("Vista", |ui| {
-            ui.checkbox(&mut self.prefs.monitor_color, "Colori del monitor (profilo ICC)").on_hover_text("Converte le foto nel profilo dello schermo su cui si trova la finestra");
-            if ui.checkbox(&mut self.prefs.light_theme, "Tema chiaro").changed() {
+        ui.menu_button(tx!("Vista", "View"), |ui| {
+            ui.checkbox(&mut self.prefs.monitor_color, tx!("Colori del monitor (profilo ICC)", "Monitor colours (ICC profile)")).on_hover_text(tx!("Converte le foto nel profilo dello schermo su cui si trova la finestra", "Converts photos to the profile of the display the window is on"));
+            if ui.checkbox(&mut self.prefs.light_theme, tx!("Tema chiaro", "Light theme")).changed() {
                 theme::apply_theme(ui.ctx(), self.prefs.light_theme);
             }
-            if ui.button("Informazioni su Lucida").clicked() {
+            if ui.button(tx!("Informazioni su Lucida", "About Lucida")).clicked() {
                 self.about_open = true;
             }
             ui.separator();
-            ui.checkbox(&mut self.loupe, "Lente 100%   L");
-            ui.checkbox(&mut self.show_clip, "Luci/ombre bruciate   J");
+            ui.checkbox(&mut self.loupe, tx!("Lente 100%   L", "100% loupe   L"));
+            ui.checkbox(&mut self.show_clip, tx!("Luci/ombre bruciate   J", "Clipped highlights/shadows   J"));
             ui.checkbox(&mut self.show_peak, "Focus peaking   P");
             ui.separator();
-            ui.label("Foto 3D (MPO/JPS)");
+            ui.label(tx!("Lingua", "Language"));
+            let before = self.prefs.language.clone();
+            ui.radio_value(&mut self.prefs.language, "auto".to_string(), tx!("Automatica (sistema)", "Automatic (system)"));
+            ui.radio_value(&mut self.prefs.language, "it".to_string(), "Italiano");
+            ui.radio_value(&mut self.prefs.language, "en".to_string(), "English");
+            if before != self.prefs.language {
+                crate::i18n::set_english(match self.prefs.language.as_str() {
+                    "en" => true,
+                    "it" => false,
+                    _ => !crate::i18n::system_is_italian(),
+                });
+            }
+            ui.separator();
+            ui.label(tx!("Foto 3D (MPO/JPS)", "3D photos (MPO/JPS)"));
             let mut st = crate::decode::STEREO.load(std::sync::atomic::Ordering::Relaxed);
             let before = st;
-            ui.radio_value(&mut st, 0, "Solo occhio sinistro");
-            ui.radio_value(&mut st, 1, "Anaglifo rosso/ciano");
-            ui.radio_value(&mut st, 2, "Affiancate");
+            ui.radio_value(&mut st, 0, tx!("Solo occhio sinistro", "Left eye only"));
+            ui.radio_value(&mut st, 1, tx!("Anaglifo rosso/ciano", "Red/cyan anaglyph"));
+            ui.radio_value(&mut st, 2, tx!("Affiancate", "Side by side"));
             if st != before {
                 crate::decode::STEREO.store(st, std::sync::atomic::Ordering::Relaxed);
                 self.fulls.clear();
@@ -306,78 +319,78 @@ impl App {
             }
             ui.separator();
             ui.label("Overlay (O)");
-            ui.radio_value(&mut self.prefs.osd_level, 0, "Nessuno");
-            ui.radio_value(&mut self.prefs.osd_level, 1, "Nome e posizione");
-            ui.radio_value(&mut self.prefs.osd_level, 2, "Modello:");
+            ui.radio_value(&mut self.prefs.osd_level, 0, tx!("Nessuno", "None"));
+            ui.radio_value(&mut self.prefs.osd_level, 1, tx!("Nome e posizione", "Name and position"));
+            ui.radio_value(&mut self.prefs.osd_level, 2, tx!("Modello:", "Template:"));
             ui.text_edit_singleline(&mut self.prefs.osd_template).on_hover_text(super::view::OSD_HELP);
             ui.separator();
-            let label = if self.slideshow.is_some() { "Ferma slideshow   S" } else { "Avvia slideshow   S" };
+            let label = if self.slideshow.is_some() { tx!("Ferma slideshow   S", "Stop slideshow   S") } else { tx!("Avvia slideshow   S", "Start slideshow   S") };
             if ui.button(label).clicked() {
                 let ctx = ui.ctx().clone();
                 self.toggle_slideshow(&ctx);
             }
-            ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=20.0).text("secondi"));
-            ui.checkbox(&mut self.prefs.slide_random, "Ordine casuale");
-            if ui.button("Foto casuale   R").clicked() {
+            ui.add(egui::Slider::new(&mut self.prefs.slide_secs, 1.0..=20.0).text(tx!("secondi", "seconds")));
+            ui.checkbox(&mut self.prefs.slide_random, tx!("Ordine casuale", "Random order"));
+            if ui.button(tx!("Foto casuale   R", "Random photo   R")).clicked() {
                 let ctx = ui.ctx().clone();
                 self.random_photo(&ctx);
             }
         });
-        ui.menu_button("Strumenti", |ui| {
-            if ui.button("Comandi…   Cmd+K").clicked() {
+        ui.menu_button(tx!("Strumenti", "Tools"), |ui| {
+            if ui.button(tx!("Comandi…   Cmd+K", "Commands…   Cmd+K")).clicked() {
                 self.auto.palette = true;
             }
-            if ui.button("Script…").clicked() {
+            if ui.button(tx!("Script…", "Scripts…")).clicked() {
                 self.auto.scripts_open = true;
             }
-            if ui.button("Scorciatoie da tastiera…").clicked() {
+            if ui.button(tx!("Scorciatoie da tastiera…", "Keyboard shortcuts…")).clicked() {
                 self.workspace.shortcuts_open = true;
             }
             let hot = self.auto.hot.is_some();
-            if ui.selectable_label(hot, "Cartella attiva (tethering)").on_hover_text("I nuovi scatti salvati nella cartella compaiono subito").clicked() {
+            if ui.selectable_label(hot, tx!("Cartella attiva (tethering)", "Hot folder (tethering)")).on_hover_text(tx!("I nuovi scatti salvati nella cartella compaiono subito", "New shots saved in the folder show up at once")).clicked() {
                 self.toggle_hot_folder();
             }
             if let Some(h) = self.auto.hot.as_mut() {
-                ui.checkbox(&mut h.follow, "Mostra subito l'ultimo scatto");
+                ui.checkbox(&mut h.follow, tx!("Mostra subito l'ultimo scatto", "Show the latest shot at once"));
             }
         });
-        ui.menu_button("Foto", |ui| {
-            if ui.add_enabled(has, egui::Button::new("Rinomina…   F2")).clicked() {
+        ui.menu_button(tx!("Foto", "Photo"), |ui| {
+            if ui.add_enabled(has, egui::Button::new(tx!("Rinomina…   F2", "Rename…   F2"))).clicked() {
                 self.files.rename_open = true;
             }
-            if ui.add_enabled(has, egui::Button::new("Copia in…")).clicked()
+            if ui.add_enabled(has, egui::Button::new(tx!("Copia in…", "Copy to…"))).clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
                 self.transfer_targets(&d, true);
             }
-            if ui.add_enabled(has, egui::Button::new("Sposta in…")).clicked()
+            if ui.add_enabled(has, egui::Button::new(tx!("Sposta in…", "Move to…"))).clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
                 self.transfer_targets(&d, false);
             }
-            if ui.add_enabled(has, egui::Button::new("Sposta nel cestino   Cmd+Backspace")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Sposta nel cestino   Cmd+Backspace", "Move to trash   Cmd+Backspace"))).clicked() {
                 self.trash_targets();
             }
             ui.separator();
-            if ui.add_enabled(has, egui::Button::new("Ruota a sinistra   Cmd+[")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Ruota a sinistra   Cmd+[", "Rotate left   Cmd+["))).clicked() {
                 self.rotate_targets(false);
             }
-            if ui.add_enabled(has, egui::Button::new("Ruota a destra   Cmd+]")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Ruota a destra   Cmd+]", "Rotate right   Cmd+]"))).clicked() {
                 self.rotate_targets(true);
             }
             ui.separator();
-            if ui.add_enabled(has, egui::Button::new("Apri con l'app predefinita")).clicked() {
+            if ui.add_enabled(has, egui::Button::new(tx!("Apri con l'app predefinita", "Open with the default app"))).clicked() {
                 self.open_with(None);
             }
             for e in self.prefs.editors.clone() {
-                if ui.add_enabled(has, egui::Button::new(format!("Apri con {}", e.name))).clicked() {
+                if ui.add_enabled(has, egui::Button::new(tf!("Apri con {}", "Open with {}", e.name))).clicked() {
                     self.open_with(Some((e.program.clone(), e.args.clone())));
                 }
             }
-            if ui.button("Editor esterni…").clicked() {
+            if ui.button(tx!("Editor esterni…", "External editors…")).clicked() {
                 self.files.editors_open = true;
             }
-            if ui.add_enabled(has, egui::Button::new("Mostra nella cartella")).clicked()
+            if ui.add_enabled(has, egui::Button::new(tx!("Mostra nella cartella", "Show in folder"))).clicked()
                 && let Some(i) = self.current()
             {
                 reveal_in_os(self.items[i].display());
@@ -389,10 +402,10 @@ impl App {
 
     pub(super) fn sort_manager(&mut self, ui: &mut Ui) {
         ui.add_space(14.0);
-        ui.label(RichText::new("SMISTAMENTO").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("SMISTAMENTO", "SORT MANAGER")).small().color(theme::TEXT_DIM()));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.prefs.sort_copy, true, "Copia");
-            ui.selectable_value(&mut self.prefs.sort_copy, false, "Sposta");
+            ui.selectable_value(&mut self.prefs.sort_copy, true, tx!("Copia", "Copy"));
+            ui.selectable_value(&mut self.prefs.sort_copy, false, tx!("Sposta", "Move"));
         });
         let mut remove = None;
         let mut go = None;
@@ -410,7 +423,7 @@ impl App {
         if let Some(i) = remove {
             self.prefs.sort_dests.remove(i);
         }
-        if self.prefs.sort_dests.len() < 9 && ui.button("+ Destinazione…").clicked()
+        if self.prefs.sort_dests.len() < 9 && ui.button(tx!("+ Destinazione…", "+ Destination…")).clicked()
             && let Some(d) = rfd::FileDialog::new().pick_folder()
         {
             self.prefs.sort_dests.push(d);
@@ -444,10 +457,10 @@ impl App {
         let mut open = true;
         let mut apply = false;
         let items = self.target_items();
-        egui::Window::new("Rinomina").open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.label(format!("{} foto (RAW, JPEG e XMP di ogni foto vengono rinominati insieme)", items.len()));
+        egui::Window::new(tx!("Rinomina", "Rename")).open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.label(tf!("{} foto (RAW, JPEG e XMP di ogni foto vengono rinominati insieme)", "{} photos (RAW, JPEG and XMP of each photo are renamed together)", items.len()));
             let changed = ui.add(egui::TextEdit::singleline(&mut self.files.rename_tpl).desired_width(f32::INFINITY)).changed();
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
             if changed || self.files.rename_preview.is_empty() {
                 self.files.rename_preview = items
                     .iter()
@@ -465,10 +478,10 @@ impl App {
                 }
             });
             if items.len() > 12 {
-                ui.label(RichText::new(format!("… e altre {}", items.len() - 12)).color(theme::TEXT_DIM()));
+                ui.label(RichText::new(tf!("… e altre {}", "… and {} more", items.len() - 12)).color(theme::TEXT_DIM()));
             }
             ui.separator();
-            if ui.add(egui::Button::new("Rinomina").fill(theme::ACCENT())).clicked() {
+            if ui.add(egui::Button::new(tx!("Rinomina", "Rename")).fill(theme::ACCENT())).clicked() {
                 apply = true;
             }
         });
@@ -492,8 +505,8 @@ impl App {
                 }
             }
             self.status = match errors.first() {
-                Some(e) => format!("{} errori: {e}", errors.len()),
-                None => format!("{} foto rinominate", items.len()),
+                Some(e) => tf!("{} errori: {e}", "{} errors: {e}", errors.len()),
+                None => tf!("{} foto rinominate", "{} photos renamed", items.len()),
             };
             if !all.is_empty() {
                 self.undo.push(Action::Files(all));
@@ -530,9 +543,9 @@ impl App {
                     Progress::Started { total } => self.files.progress = Some((0, total, String::new())),
                     Progress::File { done, total, name } => self.files.progress = Some((done, total, name)),
                     Progress::Finished { copied, skipped, errors, dest } => {
-                        let mut s = format!("Importate {copied} foto, {skipped} già importate o saltate.");
+                        let mut s = tf!("Importate {copied} foto, {skipped} già importate o saltate.", "Imported {copied} photos, {skipped} already imported or skipped.");
                         if let Some(e) = errors.first() {
-                            s += &format!(" {} errori, il primo: {e}", errors.len());
+                            s += &tf!(" {} errori, il primo: {e}", " {} errors, the first: {e}", errors.len());
                         }
                         self.files.result = Some((s, dest));
                         self.files.progress = None;
@@ -549,29 +562,29 @@ impl App {
         let mut start = false;
         let mut open_dest = None;
         let templates: Vec<String> = self.metaui.templates.iter().map(|t| t.name.clone()).collect();
-        egui::Window::new("Importa da scheda").open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new(tx!("Importa da scheda", "Import from card")).open(&mut open).default_width(560.0).show(ctx, |ui| {
             let busy = self.files.ingest_rx.is_some();
             let f = &mut self.files;
-            ui.label(RichText::new("SORGENTI").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("SORGENTI", "SOURCES")).small().color(theme::TEXT_DIM()));
             if f.sources.is_empty() {
-                ui.label(RichText::new("Nessuna scheda con cartella DCIM trovata").color(theme::TEXT_DIM()));
+                ui.label(RichText::new(tx!("Nessuna scheda con cartella DCIM trovata", "No card with a DCIM folder found")).color(theme::TEXT_DIM()));
             }
             for (p, on) in &mut f.sources {
                 ui.checkbox(on, p.display().to_string());
             }
             ui.horizontal(|ui| {
-                if ui.button("Aggiungi sorgente…").clicked()
+                if ui.button(tx!("Aggiungi sorgente…", "Add source…")).clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
                 {
                     f.sources.push((d, true));
                 }
-                if ui.button("Cerca schede").clicked() {
+                if ui.button(tx!("Cerca schede", "Find cards")).clicked() {
                     f.sources = ingest::find_cards().into_iter().map(|p| (p, true)).collect();
                 }
             });
             ui.add_space(6.0);
             egui::Grid::new("ingest").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
-                ui.label("Destinazione");
+                ui.label(tx!("Destinazione", "Destination"));
                 ui.add(egui::TextEdit::singleline(&mut f.dest).desired_width(320.0));
                 if ui.button("…").clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
@@ -579,25 +592,25 @@ impl App {
                     f.dest = d.display().to_string();
                 }
                 ui.end_row();
-                ui.label("Sottocartelle");
+                ui.label(tx!("Sottocartelle", "Subfolders"));
                 ui.add(egui::TextEdit::singleline(&mut f.subfolder).desired_width(320.0));
                 ui.label("");
                 ui.end_row();
-                ui.label("Rinomina");
-                ui.add(egui::TextEdit::singleline(&mut f.rename).hint_text("vuoto = nome originale").desired_width(320.0));
+                ui.label(tx!("Rinomina", "Rename"));
+                ui.add(egui::TextEdit::singleline(&mut f.rename).hint_text(tx!("vuoto = nome originale", "empty = original name")).desired_width(320.0));
                 ui.label("");
                 ui.end_row();
                 ui.label("Backup");
-                ui.add(egui::TextEdit::singleline(&mut f.backup).hint_text("seconda destinazione (facoltativa)").desired_width(320.0));
+                ui.add(egui::TextEdit::singleline(&mut f.backup).hint_text(tx!("seconda destinazione (facoltativa)", "second destination (optional)")).desired_width(320.0));
                 if ui.button("…").clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
                 {
                     f.backup = d.display().to_string();
                 }
                 ui.end_row();
-                ui.label("Modello IPTC");
-                egui::ComboBox::from_id_salt("ingest-tpl").selected_text(f.template.and_then(|i| templates.get(i).cloned()).unwrap_or_else(|| "Nessuno".into())).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut f.template, None, "Nessuno");
+                ui.label(tx!("Modello IPTC", "IPTC template"));
+                egui::ComboBox::from_id_salt("ingest-tpl").selected_text(f.template.and_then(|i| templates.get(i).cloned()).unwrap_or_else(|| tx!("Nessuno", "None").into())).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut f.template, None, tx!("Nessuno", "None"));
                     for (i, t) in templates.iter().enumerate() {
                         ui.selectable_value(&mut f.template, Some(i), t);
                     }
@@ -605,8 +618,8 @@ impl App {
                 ui.label("");
                 ui.end_row();
             });
-            ui.checkbox(&mut f.only_new, "Solo foto non ancora importate");
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
+            ui.checkbox(&mut f.only_new, tx!("Solo foto non ancora importate", "Only photos not imported yet"));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
             ui.separator();
             if let Some((done, total, name)) = &f.progress {
                 ui.add(egui::ProgressBar::new(if *total == 0 { 0.0 } else { *done as f32 / *total as f32 }).text(format!("{done}/{total}  {name}")));
@@ -614,13 +627,13 @@ impl App {
             if let Some((msg, dest)) = &f.result {
                 ui.label(msg);
                 if let Some(d) = dest
-                    && ui.button("Apri la destinazione").clicked()
+                    && ui.button(tx!("Apri la destinazione", "Open the destination")).clicked()
                 {
                     open_dest = Some(d.clone());
                 }
             }
             let ready = !busy && !f.dest.trim().is_empty() && f.sources.iter().any(|(_, on)| *on);
-            if ui.add_enabled(ready, egui::Button::new("Importa").fill(theme::ACCENT())).clicked() {
+            if ui.add_enabled(ready, egui::Button::new(tx!("Importa", "Import")).fill(theme::ACCENT())).clicked() {
                 start = true;
             }
         });
@@ -660,7 +673,7 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Editor esterni").open(&mut open).default_width(480.0).show(ctx, |ui| {
+        egui::Window::new(tx!("Editor esterni", "External editors")).open(&mut open).default_width(480.0).show(ctx, |ui| {
             let mut remove = None;
             for (i, e) in self.prefs.editors.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -677,15 +690,15 @@ impl App {
             ui.separator();
             let ne = &mut self.files.new_editor;
             ui.horizontal(|ui| {
-                ui.label("Nome");
+                ui.label(tx!("Nome", "Name"));
                 ui.text_edit_singleline(&mut ne.name);
             });
             ui.horizontal(|ui| {
-                ui.label("Argomenti");
-                ui.add(egui::TextEdit::singleline(&mut ne.args).hint_text("vuoto = i file; oppure es. --open {files}"));
+                ui.label(tx!("Argomenti", "Arguments"));
+                ui.add(egui::TextEdit::singleline(&mut ne.args).hint_text(tx!("vuoto = i file; oppure es. --open {files}", "empty = the files; or e.g. --open {files}")));
             });
             ui.horizontal(|ui| {
-                ui.label("Programma");
+                ui.label(tx!("Programma", "Program"));
                 ui.text_edit_singleline(&mut ne.program);
                 if ui.button("…").clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_file()
@@ -696,10 +709,10 @@ impl App {
                     }
                 }
             });
-            if ui.add_enabled(!ne.name.is_empty() && !ne.program.is_empty(), egui::Button::new("Aggiungi")).clicked() {
+            if ui.add_enabled(!ne.name.is_empty() && !ne.program.is_empty(), egui::Button::new(tx!("Aggiungi", "Add"))).clicked() {
                 self.prefs.editors.push(std::mem::take(ne));
             }
-            ui.label(RichText::new("Le foto RAW vengono aperte come RAW; le altre come file immagine.").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("Le foto RAW vengono aperte come RAW; le altre come file immagine.", "RAW photos are opened as RAW; the others as image files.")).small().color(theme::TEXT_DIM()));
         });
         if !open {
             self.files.editors_open = false;

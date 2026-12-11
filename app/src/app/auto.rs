@@ -62,6 +62,10 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("iptc.get", "Leggi un campo IPTC della foto corrente: iptc.get <campo>"),
     ("hotfolder", "Cartella attiva (tethering) sì/no"),
     ("open", "Apri cartella o file: open <percorso>"),
+    ("tab.info", "Pannello Info"),
+    ("tab.metadata", "Pannello Metadati"),
+    ("tab.keywords", "Pannello Keyword"),
+    ("tab.map", "Pannello Mappa"),
     ("current", "Percorso della foto corrente"),
     ("list", "Elenco delle foto mostrate"),
 ];
@@ -109,7 +113,7 @@ impl App {
             "select.none" => self.select_only_cursor(),
             "select" => {
                 let p = PathBuf::from(arg);
-                let Some(pos) = self.view.iter().position(|&i| self.items[i].files().contains(&p)) else { return Err(format!("non trovata: {arg}")) };
+                let Some(pos) = self.view.iter().position(|&i| self.items[i].files().contains(&p)) else { return Err(tf!("non trovata: {arg}", "not found: {arg}")) };
                 let idx = self.view[pos];
                 // The first `select` of a script replaces the selection, the next ones extend it.
                 if !self.script_selecting {
@@ -119,10 +123,10 @@ impl App {
                 }
                 self.selection.insert(idx);
             }
-            "rating.set" => self.set_rating(arg.parse::<i8>().map_err(|_| "stelle 0–5".to_string())?.clamp(-1, 5)),
+            "rating.set" => self.set_rating(arg.parse::<i8>().map_err(|_| tx!("stelle 0–5", "stars 0–5").to_string())?.clamp(-1, 5)),
             "reject" => self.set_rating(-1),
             "label.set" => {
-                let l = if arg == "none" { None } else { Some(Label::parse(arg).ok_or("colore sconosciuto")?) };
+                let l = if arg == "none" { None } else { Some(Label::parse(arg).ok_or(tx!("colore sconosciuto", "unknown colour"))?) };
                 self.apply_change(crate::writer::Change { label: Some(l), ..Default::default() });
             }
             "tag.toggle" => self.toggle_tag(),
@@ -153,16 +157,34 @@ impl App {
             "ingest" => self.open_ingest(),
             "rename" => self.files.rename_open = true,
             "templates" => self.metaui.show_templates = true,
+            "screenshot" => {
+                self.screenshot_to = Some(PathBuf::from(arg));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            "window.size" => {
+                let (w, h) = arg.split_once('x').ok_or("usa LARGHEZZAxALTEZZA")?;
+                let size = egui::vec2(w.trim().parse().map_err(|_| "larghezza")?, h.trim().parse().map_err(|_| "altezza")?);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+            "tab.info" | "tab.metadata" | "tab.keywords" | "tab.map" => {
+                self.prefs.show_info = true;
+                self.metaui.tab = match id {
+                    "tab.metadata" => super::metaui::RightTab::Metadata,
+                    "tab.keywords" => super::metaui::RightTab::Keywords,
+                    "tab.map" => super::metaui::RightTab::Map,
+                    _ => super::metaui::RightTab::Info,
+                };
+            }
             "iptc.set" => {
                 let (field, text) = arg.split_once(' ').unwrap_or((arg, ""));
                 if crate::iptc::field(field).is_none() {
-                    return Err(format!("campo sconosciuto: {field}"));
+                    return Err(tf!("campo sconosciuto: {field}", "unknown field: {field}"));
                 }
                 let mode = if text.is_empty() { crate::iptc::Mode::Clear } else { crate::iptc::Mode::Replace };
                 self.apply_iptc(vec![crate::iptc::Edit { field: field.into(), mode, text: text.into() }]);
             }
             "iptc.get" => {
-                let idx = self.current().ok_or("nessuna foto")?;
+                let idx = self.current().ok_or(tx!("nessuna foto", "no photo"))?;
                 let all = crate::iptc::read_all(&self.items[idx]);
                 return Ok(all.get(arg).map(crate::iptc::to_text).unwrap_or_default());
             }
@@ -173,7 +195,7 @@ impl App {
                 } else {
                     let p = PathBuf::from(arg);
                     if !p.exists() {
-                        return Err(format!("non esiste: {arg}"));
+                        return Err(tf!("non esiste: {arg}", "does not exist: {arg}"));
                     }
                     self.open_path(&p);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -182,10 +204,10 @@ impl App {
             "current" => return Ok(self.current().map(|i| self.items[i].display().display().to_string()).unwrap_or_default()),
             "list" => return Ok(self.view.iter().map(|&i| self.items[i].display().display().to_string()).collect::<Vec<_>>().join("\n")),
             "script" => {
-                let path = scripts_dir().ok_or("cartella script non disponibile")?.join(arg);
+                let path = scripts_dir().ok_or(tx!("cartella script non disponibile", "scripts folder not available"))?.join(arg);
                 return self.run_script_file(&path, ctx);
             }
-            _ => return Err(format!("azione sconosciuta: {id}")),
+            _ => return Err(tf!("azione sconosciuta: {id}", "unknown action: {id}")),
         }
         Ok("OK".into())
     }
@@ -230,7 +252,7 @@ impl App {
         self.script_selecting = false;
         self.auto.script_log = out.log.clone();
         if let Some(e) = errors.first() {
-            return Err(format!("{} azioni non riuscite, la prima: {e}", errors.len()));
+            return Err(tf!("{} azioni non riuscite, la prima: {e}", "{} actions failed, the first: {e}", errors.len()));
         }
         Ok(out.log.join("\n"))
     }
@@ -241,9 +263,9 @@ impl App {
         }
         let mut run: Option<String> = None;
         let q = self.auto.query.to_lowercase();
-        let matches: Vec<(&str, &str)> = ACTIONS.iter().copied().filter(|(id, l)| q.is_empty() || id.contains(&q) || l.to_lowercase().contains(&q)).collect();
-        egui::Window::new("Comandi").title_bar(false).anchor(egui::Align2::CENTER_TOP, [0.0, 80.0]).fixed_size([460.0, 380.0]).show(ctx, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.auto.query).hint_text("Cerca un comando…  (Esc per chiudere)").desired_width(f32::INFINITY));
+        let matches: Vec<(&str, &str)> = ACTIONS.iter().copied().filter(|(id, l)| q.is_empty() || id.contains(&q) || l.to_lowercase().contains(&q) || crate::i18n::tr(l).to_lowercase().contains(&q)).collect();
+        egui::Window::new(tx!("Comandi", "Commands")).title_bar(false).anchor(egui::Align2::CENTER_TOP, [0.0, 80.0]).fixed_size([460.0, 380.0]).show(ctx, |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.auto.query).hint_text(tx!("Cerca un comando…  (Esc per chiudere)", "Search a command…  (Esc to close)")).desired_width(f32::INFINITY));
             r.request_focus();
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 // A typed command with arguments ("open /path") runs as written.
@@ -252,7 +274,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for (id, label) in matches.iter().take(40) {
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(false, *label).clicked() {
+                        if ui.selectable_label(false, crate::i18n::tr(label)).clicked() {
                             run = Some(id.to_string());
                         }
                         ui.label(RichText::new(*id).small().color(theme::TEXT_DIM()));
@@ -284,35 +306,35 @@ impl App {
             let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rhai")).collect();
             files.sort();
             if files.is_empty() {
-                ui.label(RichText::new("Nessuno script. \"Crea esempio\" ne prepara uno da modificare.").color(theme::TEXT_DIM()));
+                ui.label(RichText::new(tx!("Nessuno script. \"Crea esempio\" ne prepara uno da modificare.", "No scripts. \"Create example\" makes one to edit.")).color(theme::TEXT_DIM()));
             }
             for f in &files {
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    if ui.button("Esegui").clicked() {
+                    if ui.button(tx!("Esegui", "Run")).clicked() {
                         run = Some(name.clone());
                     }
                     ui.label(&name);
                 });
             }
             ui.horizontal(|ui| {
-                if ui.button("Crea esempio").clicked() {
+                if ui.button(tx!("Crea esempio", "Create example")).clicked() {
                     let _ = std::fs::create_dir_all(dir);
                     let _ = std::fs::write(dir.join("etichetta-migliori.rhai"), script::EXAMPLE);
                 }
-                if ui.button("Apri cartella").clicked() {
+                if ui.button(tx!("Apri cartella", "Open folder")).clicked() {
                     let _ = std::fs::create_dir_all(dir);
                     super::metaui::open_in_os(dir);
                 }
             });
-            ui.label(RichText::new("API: items(), current(), selection(), action(\"…\"), select(path), log(testo). Le azioni sono quelle della palette (Cmd/Ctrl+K).").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("API: items(), current(), selection(), action(\"…\"), select(path), log(testo). Le azioni sono quelle della palette (Cmd/Ctrl+K).", "API: items(), current(), selection(), action(\"…\"), select(path), log(text). Actions are those of the palette (Cmd/Ctrl+K).")).small().color(theme::TEXT_DIM()));
             for l in &self.auto.script_log {
                 ui.label(l);
             }
         });
         if let Some(name) = run {
             match self.run_action(&format!("script {name}"), ctx) {
-                Ok(msg) => self.status = if msg.is_empty() { format!("Script {name} eseguito") } else { msg },
+                Ok(msg) => self.status = if msg.is_empty() { tf!("Script {name} eseguito", "Script {name} done") } else { msg },
                 Err(e) => self.status = format!("Script: {e}"),
             }
         }
@@ -327,10 +349,10 @@ impl App {
 
     pub(super) fn toggle_hot_folder(&mut self) {
         if self.auto.hot.take().is_some() {
-            self.status = "Cartella attiva disattivata".into();
+            self.status = tx!("Cartella attiva disattivata", "Hot folder off").into();
         } else if self.folder.is_some() {
             self.auto.hot = Some(HotFolder { known: self.folder_files(), last: 0.0, follow: true });
-            self.status = "Cartella attiva: i nuovi scatti compaiono da soli".into();
+            self.status = tx!("Cartella attiva: i nuovi scatti compaiono da soli", "Hot folder: new shots appear by themselves").into();
         }
     }
 
@@ -361,6 +383,6 @@ impl App {
         let mode = self.mode;
         self.reload_folder(if follow { newest } else { None });
         self.mode = if follow { Mode::Viewer } else { mode };
-        self.status = format!("{} nuovi file", new.len());
+        self.status = tf!("{} nuovi file", "{} new files", new.len());
     }
 }

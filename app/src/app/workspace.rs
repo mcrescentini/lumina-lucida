@@ -24,12 +24,12 @@ pub struct Workspace {
 pub fn builtin() -> Vec<Workspace> {
     let w = |name: &str, mode, show_folders, show_info, tab, thumb_size| Workspace { name: name.into(), mode, show_folders, show_info, tab, thumb_size };
     vec![
-        w("Selezione", 0, true, true, 0, 170.0),
-        w("Revisione", 1, false, false, 0, 170.0),
-        w("Metadati", 1, false, true, 1, 170.0),
+        w(tx!("Selezione", "Culling"), 0, true, true, 0, 170.0),
+        w(tx!("Revisione", "Review"), 1, false, false, 0, 170.0),
+        w(tx!("Metadati", "Metadata"), 1, false, true, 1, 170.0),
         w("Keyword", 0, true, true, 2, 140.0),
-        w("Mappa", 0, false, true, 3, 120.0),
-        w("Provini grandi", 0, false, false, 0, 300.0),
+        w(tx!("Mappa", "Map"), 0, false, true, 3, 120.0),
+        w(tx!("Provini grandi", "Large contact sheet"), 0, false, false, 0, 300.0),
     ]
 }
 
@@ -143,7 +143,7 @@ impl App {
 
     pub(super) fn workspace_menu(&mut self, ui: &mut Ui) {
         let all: Vec<Workspace> = builtin().into_iter().chain(self.prefs.workspaces.clone()).collect();
-        ui.menu_button("Spazio di lavoro", |ui| {
+        ui.menu_button(tx!("Spazio di lavoro", "Workspace"), |ui| {
             for (i, w) in all.iter().enumerate() {
                 let label = if i < 9 { format!("{}   Cmd+Alt+{}", w.name, i + 1) } else { w.name.clone() };
                 if ui.button(label).clicked() {
@@ -154,7 +154,7 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.workspace.save_name).hint_text("nome").desired_width(110.0));
-                if ui.add_enabled(!self.workspace.save_name.trim().is_empty(), egui::Button::new("Salva attuale")).clicked() {
+                if ui.add_enabled(!self.workspace.save_name.trim().is_empty(), egui::Button::new(tx!("Salva attuale", "Save current"))).clicked() {
                     let name = self.workspace.save_name.trim().to_string();
                     self.prefs.workspaces.retain(|w| w.name != name);
                     let w = self.current_workspace(name);
@@ -162,7 +162,7 @@ impl App {
                     self.workspace.save_name.clear();
                 }
             });
-            if !self.prefs.workspaces.is_empty() && ui.button("Elimina i miei spazi").clicked() {
+            if !self.prefs.workspaces.is_empty() && ui.button(tx!("Elimina i miei spazi", "Delete my workspaces")).clicked() {
                 self.prefs.workspaces.clear();
             }
         });
@@ -211,8 +211,8 @@ impl App {
             }
         }
         let mut open = true;
-        egui::Window::new("Scorciatoie da tastiera").open(&mut open).default_width(520.0).show(ctx, |ui| {
-            ui.label(RichText::new("I MIEI TASTI (hanno la precedenza)").small().color(theme::TEXT_DIM()));
+        egui::Window::new(tx!("Scorciatoie da tastiera", "Keyboard shortcuts")).open(&mut open).default_width(520.0).show(ctx, |ui| {
+            ui.label(RichText::new(tx!("I MIEI TASTI (hanno la precedenza)", "MY KEYS (take precedence)")).small().color(theme::TEXT_DIM()));
             let mut remove = None;
             for (i, s) in self.prefs.shortcuts.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -228,28 +228,28 @@ impl App {
                 self.prefs.shortcuts.remove(i);
             }
             ui.horizontal(|ui| {
-                let label = if self.workspace.capture { "Premi i tasti…".to_string() } else if self.workspace.new_keys.is_empty() { "Scegli tasti".into() } else { self.workspace.new_keys.clone() };
+                let label = if self.workspace.capture { tx!("Premi i tasti…", "Press the keys…").to_string() } else if self.workspace.new_keys.is_empty() { tx!("Scegli tasti", "Choose keys").into() } else { self.workspace.new_keys.clone() };
                 if ui.button(label).clicked() {
                     self.workspace.capture = true;
                 }
-                egui::ComboBox::from_id_salt("sc-action").width(220.0).selected_text(if self.workspace.new_action.is_empty() { "azione…".to_string() } else { self.workspace.new_action.clone() }).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("sc-action").width(220.0).selected_text(if self.workspace.new_action.is_empty() { tx!("azione…", "action…").to_string() } else { self.workspace.new_action.clone() }).show_ui(ui, |ui| {
                     for (id, label) in super::auto::ACTIONS {
-                        ui.selectable_value(&mut self.workspace.new_action, id.to_string(), format!("{label}  ({id})"));
+                        ui.selectable_value(&mut self.workspace.new_action, id.to_string(), format!("{}  ({id})", crate::i18n::tr(label)));
                     }
                 });
                 let ok = !self.workspace.new_keys.is_empty() && !self.workspace.new_action.is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Aggiungi")).clicked() {
+                if ui.add_enabled(ok, egui::Button::new(tx!("Aggiungi", "Add"))).clicked() {
                     let keys = std::mem::take(&mut self.workspace.new_keys);
                     self.prefs.shortcuts.retain(|s| s.keys != keys);
                     self.prefs.shortcuts.push(Shortcut { keys, action: std::mem::take(&mut self.workspace.new_action) });
                 }
             });
             ui.separator();
-            ui.label(RichText::new("TASTI PREDEFINITI").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("TASTI PREDEFINITI", "DEFAULT KEYS")).small().color(theme::TEXT_DIM()));
             egui::Grid::new("default-keys").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 for (k, what) in DEFAULT_KEYS {
-                    ui.label(RichText::new(*k).monospace());
-                    ui.label(*what);
+                    ui.label(RichText::new(crate::i18n::tr(k)).monospace());
+                    ui.label(crate::i18n::tr(what));
                     ui.end_row();
                 }
             });

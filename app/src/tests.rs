@@ -67,6 +67,7 @@ fn corpus_raw_previews() {
         let t1 = std::time::Instant::now();
         let full = decode::full(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let t_full = t1.elapsed();
+        assert!(full.exif.iter().all(|(_, v)| !v.contains("\"\"")), "{:?}", full.exif);
         let cam = full.exif.iter().find(|(k, _)| k == "Fotocamera").map(|(_, v)| v.as_str()).unwrap_or("?");
         println!(
             "{:<45} previews [{}]  thumb {:?} in {:>4} ms  full {}  in {:>4} ms  orient {}  exif {} ({cam})",
@@ -412,7 +413,7 @@ fn keep_iim_sample() {
         Edit { field: "title".into(), mode: Mode::Replace, text: "Concerto in piazza".into() },
         Edit { field: "description".into(), mode: Mode::Replace, text: "Didascalia di prova àèìòù".into() },
         Edit { field: "keywords".into(), mode: Mode::Replace, text: "musica, live, Roma".into() },
-        Edit { field: "creator".into(), mode: Mode::Replace, text: "Matteo Crescentini".into() },
+        Edit { field: "creator".into(), mode: Mode::Replace, text: "Anna Rossi".into() },
         Edit { field: "city".into(), mode: Mode::Replace, text: "Roma".into() },
     ])).unwrap();
 }
@@ -453,8 +454,8 @@ fn make_interop_folder() {
         Edit { field: "title".into(), mode: Mode::Replace, text: "Interop Lucida".into() },
         Edit { field: "description".into(), mode: Mode::Replace, text: "Didascalia scritta da Lucida: àèìòù".into() },
         Edit { field: "keywords".into(), mode: Mode::Replace, text: "lucida-test, Luoghi|Italia|Umbria".into() },
-        Edit { field: "creator".into(), mode: Mode::Replace, text: "Matteo Crescentini".into() },
-        Edit { field: "rights".into(), mode: Mode::Replace, text: "© 2026 Matteo Crescentini".into() },
+        Edit { field: "creator".into(), mode: Mode::Replace, text: "Anna Rossi".into() },
+        Edit { field: "rights".into(), mode: Mode::Replace, text: "© 2026 Anna Rossi".into() },
         Edit { field: "city".into(), mode: Mode::Replace, text: "Perugia".into() },
         Edit { field: "country".into(), mode: Mode::Replace, text: "Italia".into() },
     ];
@@ -623,5 +624,99 @@ fn avif_and_jpeg2000_through_imageio() {
         }
         let f = decode::full(&out).unwrap();
         assert_eq!(f.size, [80, 60], "{fmt}");
+    }
+}
+
+/// Demo folder for README screenshots from the CC0 corpus (`$LUCIDA_DEMO`).
+#[test]
+fn make_demo_folder() {
+    let Ok(out) = std::env::var("LUCIDA_DEMO") else { return };
+    use crate::iptc::{Edit, Mode};
+    use crate::writer::{Change, Job, Outcome, Writer};
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/corpus");
+    let out = Path::new(&out);
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::create_dir_all(out).unwrap();
+    for e in std::fs::read_dir(&src).unwrap().flatten() {
+        let p = e.path();
+        if catalog::is_raw(&p) {
+            std::fs::copy(&p, out.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    let w = Writer::new(egui::Context::default());
+    let places = [(41.8902, 12.4922, "Roma"), (43.7731, 11.2560, "Firenze"), (45.4340, 12.3388, "Venezia"), (40.8518, 14.2681, "Napoli"), (44.4949, 11.3426, "Bologna"), (43.1107, 12.3908, "Perugia")];
+    let labels = [Some(meta::Label::Green), None, Some(meta::Label::Red), Some(meta::Label::Blue), None, Some(meta::Label::Yellow)];
+    for (n, it) in catalog::scan(out).unwrap().items.into_iter().enumerate() {
+        let (lat, lon, city) = places[n % places.len()];
+        w.send(Job {
+            epoch: 1,
+            targets: it.write_targets(),
+            change: Change { rating: Some([5, 3, 4, 2, 5, 1][n % 6]), label: Some(labels[n % 6]), tagged: Some(n % 2 == 0), orientation: None },
+            iptc: vec![
+                Edit { field: "title".into(), mode: Mode::Replace, text: format!("{city}") },
+                Edit { field: "description".into(), mode: Mode::Replace, text: format!("Sample photo (raw.pixls.us, CC0) placed in {city}.") },
+                Edit { field: "keywords".into(), mode: Mode::Replace, text: format!("sample, Places|Italy|{city}") },
+                Edit { field: "creator".into(), mode: Mode::Replace, text: "raw.pixls.us contributors".into() },
+                Edit { field: "city".into(), mode: Mode::Replace, text: city.into() },
+                Edit { field: "country".into(), mode: Mode::Replace, text: "Italy".into() },
+            ],
+            item: None,
+            seq: 0,
+            date: None,
+            gps: Some(Some(crate::geo::Gps { lat, lon, dir: Some(90.0) })),
+        });
+        assert!(matches!(w.rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), Outcome::Saved));
+    }
+}
+
+/// README screenshots rendered headless with egui_kittest + wgpu ($LUCIDA_SHOTS = output folder).
+#[test]
+fn readme_screenshots() {
+    let Ok(out) = std::env::var("LUCIDA_SHOTS") else { return };
+    let demo = std::env::var("LUCIDA_DEMO").map(std::path::PathBuf::from).unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/demo"));
+    assert!(demo.is_dir(), "run make_demo_folder first");
+    // The environment is only touched when this test is run on its own.
+    unsafe {
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    for lang in ["it", "en"] {
+        unsafe {
+            std::env::set_var("LUCIDA_LANG", lang);
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1500.0, 940.0))
+            .with_pixels_per_point(1.5)
+            .wgpu()
+            .build_eframe(|cc| crate::app::App::new(cc, Some(demo.clone())));
+        fn settle(h: &mut egui_kittest::Harness<'_, crate::app::App>, secs: f32) {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs_f32(secs);
+            while std::time::Instant::now() < end {
+                h.step();
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        let shot = |h: &mut egui_kittest::Harness<'_, crate::app::App>, name: &str, secs: f32| {
+            settle(h, secs);
+            let img = h.render().expect("render");
+            img.save(Path::new(&out).join(format!("{lang}-{name}.png"))).unwrap();
+        };
+        for a in ["view.grid", "tab.info", "first"] {
+            h.state_mut().act(a);
+        }
+        shot(&mut h, "grid", 5.0);
+        h.state_mut().act("next");
+        h.state_mut().act("view.viewer");
+        shot(&mut h, "viewer", 3.0);
+        for a in ["select.all", "view.compare", "peaking"] {
+            h.state_mut().act(a);
+        }
+        shot(&mut h, "compare", 4.0);
+        for a in ["peaking", "select.none", "view.viewer", "tab.metadata"] {
+            h.state_mut().act(a);
+        }
+        shot(&mut h, "metadata", 2.0);
+        h.state_mut().act("view.grid");
+        h.state_mut().act("tab.map");
+        shot(&mut h, "map", 8.0);
     }
 }

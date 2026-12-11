@@ -695,6 +695,21 @@ fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, Str
     Ok(FullData { screen, full, frames: Vec::new(), levels, orientation, size, source, exif, histogram, clipping, peaking })
 }
 
+/// A readable EXIF value: text fields keep only their first non-empty string (some cameras pad
+/// LensModel with empty strings), numbers get their unit.
+pub fn exif_text(f: &exif::Field, e: &exif::Exif) -> String {
+    if let exif::Value::Ascii(parts) = &f.value {
+        let t = parts.iter().map(|p| String::from_utf8_lossy(p).trim_matches(char::from(0)).trim().to_string()).find(|s| !s.is_empty()).unwrap_or_default();
+        // EXIF dates are "YYYY:MM:DD HH:MM:SS": show the date part with dashes.
+        let b = t.as_bytes();
+        if b.len() >= 10 && b[4] == b':' && b[7] == b':' && b[..4].iter().all(u8::is_ascii_digit) {
+            return format!("{}-{}-{}", &t[..4], &t[5..7], &t[8..]);
+        }
+        return t;
+    }
+    f.display_value().with_unit(e).to_string().trim_matches('"').trim().to_string()
+}
+
 /// The handful of EXIF fields a photographer looks at while culling.
 pub fn exif_summary(bytes: &[u8], path: &Path) -> Vec<(String, String)> {
     let reader = exif::Reader::new();
@@ -706,7 +721,7 @@ pub fn exif_summary(bytes: &[u8], path: &Path) -> Vec<(String, String)> {
         }
     }
     let Some(e) = parsed else { return Vec::new() };
-    let get = |t: exif::Tag| e.get_field(t, exif::In::PRIMARY).map(|f| f.display_value().with_unit(&e).to_string().trim_matches('"').trim().to_string());
+    let get = |t: exif::Tag| e.get_field(t, exif::In::PRIMARY).map(|f| crate::decode::exif_text(f, &e));
     let mut out = Vec::new();
     let camera = match (get(exif::Tag::Make), get(exif::Tag::Model)) {
         (Some(mk), Some(md)) if md.to_lowercase().starts_with(&mk.to_lowercase()) => Some(md),

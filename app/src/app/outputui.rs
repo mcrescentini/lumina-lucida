@@ -42,7 +42,7 @@ impl Default for OutputUi {
             sheet_rows: 5,
             sheet_title: String::new(),
             sheet_caption: "{filename}  {shutter} f/{aperture}".into(),
-            gallery_title: "Galleria".into(),
+            gallery_title: tx!("Galleria", "Gallery").into(),
             rx: None,
             progress: None,
             result: None,
@@ -93,8 +93,8 @@ impl App {
                     Msg::Progress(a, b) => self.output.progress = Some((a, b)),
                     Msg::Done(r, n) => {
                         self.output.result = Some(match r {
-                            Ok(p) => (format!("Fatto: {n} foto → {}", p.display()), Some(p)),
-                            Err(e) => (format!("Errore: {e}"), None),
+                            Ok(p) => (tf!("Fatto: {n} foto → {}", "Done: {n} photos → {}", p.display()), Some(p)),
+                            Err(e) => (tf!("Errore: {e}", "Error: {e}"), None),
                         });
                         self.output.progress = None;
                         self.output.rx = None;
@@ -109,17 +109,17 @@ impl App {
         let mut reveal = None;
         let n = self.output_items().len();
         let title = match task {
-            Task::Export => "Esporta",
+            Task::Export => tx!("Esporta", "Export"),
             Task::Sheet => "Contact sheet PDF",
-            Task::Gallery => "Galleria web",
+            Task::Gallery => tx!("Galleria web", "Web gallery"),
         };
         egui::Window::new(title).open(&mut open).default_width(460.0).show(ctx, |ui| {
-            ui.label(format!("{n} foto"));
+            ui.label(tf!("{n} foto", "{n} photos"));
             let o = &mut self.prefs.export;
             match task {
                 Task::Export => {
                     egui::Grid::new("export").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label("Formato");
+                        ui.label(tx!("Formato", "Format"));
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut o.format, Format::Jpeg, "JPEG");
                             ui.selectable_value(&mut o.format, Format::Png, "PNG");
@@ -127,61 +127,61 @@ impl App {
                         });
                         ui.end_row();
                         if o.format == Format::Jpeg {
-                            ui.label("Qualità");
+                            ui.label(tx!("Qualità", "Quality"));
                             ui.add(egui::Slider::new(&mut o.quality, 50..=100));
                             ui.end_row();
                         }
-                        ui.label("Lato lungo (px)");
-                        ui.add(egui::DragValue::new(&mut o.long_side).range(0..=20000)).on_hover_text("0 = dimensione originale");
+                        ui.label(tx!("Lato lungo (px)", "Long side (px)"));
+                        ui.add(egui::DragValue::new(&mut o.long_side).range(0..=20000)).on_hover_text(tx!("0 = dimensione originale", "0 = original size"));
                         ui.end_row();
-                        ui.label("Nitidezza");
+                        ui.label(tx!("Nitidezza", "Sharpening"));
                         ui.add(egui::Slider::new(&mut o.sharpen, 0.0..=1.5));
                         ui.end_row();
-                        ui.label("Metadati");
+                        ui.label(tx!("Metadati", "Metadata"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut o.meta, MetaMode::All, "Tutti");
-                            ui.selectable_value(&mut o.meta, MetaMode::Copyright, "Solo copyright");
-                            ui.selectable_value(&mut o.meta, MetaMode::None, "Nessuno");
+                            ui.selectable_value(&mut o.meta, MetaMode::All, tx!("Tutti", "All"));
+                            ui.selectable_value(&mut o.meta, MetaMode::Copyright, tx!("Solo copyright", "Copyright only"));
+                            ui.selectable_value(&mut o.meta, MetaMode::None, tx!("Nessuno", "None"));
                         });
                         ui.end_row();
-                        ui.label("Rinomina");
-                        ui.add(egui::TextEdit::singleline(&mut o.rename).hint_text("vuoto = nome originale"));
+                        ui.label(tx!("Rinomina", "Rename"));
+                        ui.add(egui::TextEdit::singleline(&mut o.rename).hint_text(tx!("vuoto = nome originale", "empty = original name")));
                         ui.end_row();
-                        ui.label("Filigrana");
-                        ui.add(egui::TextEdit::singleline(&mut o.watermark).hint_text("es. © {creator}"));
+                        ui.label(tx!("Filigrana", "Watermark"));
+                        ui.add(egui::TextEdit::singleline(&mut o.watermark).hint_text(tx!("es. © {creator}", "e.g. © {creator}")));
                         ui.end_row();
                         ui.label("RAW");
-                        ui.checkbox(&mut o.develop_raw, "Sviluppa dal sensore (più lento, piena risoluzione)");
+                        ui.checkbox(&mut o.develop_raw, tx!("Sviluppa dal sensore (più lento, piena risoluzione)", "Develop from the sensor (slower, full resolution)"));
                         ui.end_row();
                     });
                 }
                 Task::Sheet => {
                     let out = &mut self.output;
                     egui::Grid::new("sheet").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                        ui.label("Colonne × righe");
+                        ui.label(tx!("Colonne × righe", "Columns × rows"));
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut out.sheet_cols).range(1..=8));
                             ui.label("×");
                             ui.add(egui::DragValue::new(&mut out.sheet_rows).range(1..=10));
                         });
                         ui.end_row();
-                        ui.label("Titolo");
+                        ui.label(tx!("Titolo", "Title"));
                         ui.text_edit_singleline(&mut out.sheet_title);
                         ui.end_row();
-                        ui.label("Didascalia");
+                        ui.label(tx!("Didascalia", "Caption"));
                         ui.text_edit_singleline(&mut out.sheet_caption);
                         ui.end_row();
                     });
                 }
                 Task::Gallery => {
                     ui.horizontal(|ui| {
-                        ui.label("Titolo");
+                        ui.label(tx!("Titolo", "Title"));
                         ui.text_edit_singleline(&mut self.output.gallery_title);
                     });
-                    ui.label(RichText::new("Crea index.html con miniature, immagini da 2048 px e visore da tastiera.").small().color(theme::TEXT_DIM()));
+                    ui.label(RichText::new(tx!("Crea index.html con miniature, immagini da 2048 px e visore da tastiera.", "Creates index.html with thumbnails, 2048 px images and a keyboard viewer.")).small().color(theme::TEXT_DIM()));
                 }
             }
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
             ui.separator();
             if let Some((a, b)) = self.output.progress {
                 ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
@@ -189,15 +189,15 @@ impl App {
             if let Some((msg, path)) = &self.output.result {
                 ui.label(msg);
                 if let Some(p) = path
-                    && ui.button("Mostra").clicked()
+                    && ui.button(tx!("Mostra", "Show")).clicked()
                 {
                     reveal = Some(p.clone());
                 }
             }
             let label = match task {
-                Task::Export => "Esporta in…",
-                Task::Sheet => "Crea PDF…",
-                Task::Gallery => "Crea galleria in…",
+                Task::Export => tx!("Esporta in…", "Export to…"),
+                Task::Sheet => tx!("Crea PDF…", "Create PDF…"),
+                Task::Gallery => tx!("Crea galleria in…", "Create gallery in…"),
             };
             if ui.add_enabled(self.output.rx.is_none() && n > 0, egui::Button::new(label).fill(theme::ACCENT())).clicked() {
                 start = true;
@@ -212,7 +212,7 @@ impl App {
                         let o: ExportOptions = self.prefs.export.clone();
                         let c = ctx.clone();
                         self.run_output(ctx, move |tx| {
-                            let mut last = Err("nessuna foto".to_string());
+                            let mut last = Err(tx!("nessuna foto", "no photo").to_string());
                             let mut errors = Vec::new();
                             for (i, it) in items.iter().enumerate() {
                                 let _ = tx.send(Msg::Progress(i, total));

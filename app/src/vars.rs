@@ -6,7 +6,15 @@ use std::io::Read;
 
 use crate::catalog::Item;
 
-pub const HELP: &str = "Variabili: {filename} {name} {ext} {folder} {date} {date:%Y-%m-%d %H:%M} {year} {month} {day} \
+pub fn help() -> &'static str {
+    if crate::i18n::en() { HELP_EN } else { HELP }
+}
+
+const HELP_EN: &str = "Variables: {filename} {name} {ext} {folder} {date} {date:%Y-%m-%d %H:%M} {year} {month} {day} \
+{time} {today} {camera} {make} {model} {lens} {iso} {shutter} {aperture} {focal} {seq} {seq:4} {city} {country} \
+{creator} {title} and any IPTC field by id.";
+
+const HELP: &str = "Variabili: {filename} {name} {ext} {folder} {date} {date:%Y-%m-%d %H:%M} {year} {month} {day} \
 {time} {today} {camera} {make} {model} {lens} {iso} {shutter} {aperture} {focal} {seq} {seq:4} {city} {country} \
 {creator} {title} e qualsiasi campo IPTC per id.";
 
@@ -35,7 +43,7 @@ impl Context {
         }
         let date = crate::meta::capture_date(&head);
         if let Some(e) = exif_of(&head) {
-            let get = |t: exif::Tag| e.get_field(t, exif::In::PRIMARY).map(|f| f.display_value().with_unit(&e).to_string().trim_matches('"').trim().to_string());
+            let get = |t: exif::Tag| e.get_field(t, exif::In::PRIMARY).map(|f| crate::decode::exif_text(f, &e));
             let make = get(exif::Tag::Make).unwrap_or_default();
             let model = get(exif::Tag::Model).unwrap_or_default();
             let camera = if model.to_lowercase().starts_with(&make.to_lowercase()) { model.clone() } else { format!("{make} {model}").trim().to_string() };

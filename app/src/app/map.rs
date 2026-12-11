@@ -89,7 +89,7 @@ impl App {
             self.gps.insert(idx, g);
             self.write_gps_date(idx, None, Some(Some(g)));
         }
-        self.status = format!("Posizione scritta su {} foto", t.len());
+        self.status = tf!("Posizione scritta su {} foto", "Location written to {} photos", t.len());
     }
 
     pub(super) fn map_tab(&mut self, ui: &mut Ui) {
@@ -122,9 +122,9 @@ impl App {
         if let Some(c) = cur
             && let Some(g) = self.gps.get(&c)
         {
-            ui.label(RichText::new(format!("{:.5}, {:.5}{}", g.lat, g.lon, g.dir.map(|d| format!("  ·  direzione {d:.0}°")).unwrap_or_default())).small());
+            ui.label(RichText::new(format!("{:.5}, {:.5}{}", g.lat, g.lon, g.dir.map(|d| tf!("  ·  direzione {d:.0}°", "  ·  direction {d:.0}°")).unwrap_or_default())).small());
         } else {
-            ui.label(RichText::new("Foto senza posizione · clic destro sulla mappa per geotaggare").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("Foto senza posizione · clic destro sulla mappa per geotaggare", "Photo without location · right-click the map to geotag")).small().color(theme::TEXT_DIM()));
         }
         let h = (ui.available_height() - 120.0).max(200.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click_and_drag());
@@ -206,27 +206,27 @@ impl App {
         let click_world = resp.interact_pointer_pos().map(|p| geo::from_world(cx + f64::from(p.x - rect.center().x) / scale, cy + f64::from(p.y - rect.center().y) / scale, f64::from(zi)));
         resp.context_menu(|ui| {
             if let Some((lat, lon)) = click_world {
-                if ui.button(format!("Geotagga qui {n_targets} foto")).clicked() {
+                if ui.button(tf!("Geotagga qui {n_targets} foto", "Geotag {n_targets} photos here")).clicked() {
                     self.geotag_targets(Gps { lat, lon, dir: None });
                     ui.close();
                 }
-                if ui.button("Centra qui").clicked() {
+                if ui.button(tx!("Centra qui", "Centre here")).clicked() {
                     self.map.center = (lat, lon);
                     ui.close();
                 }
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Traccia GPX…").clicked() {
+            if ui.button(tx!("Traccia GPX…", "GPX track…")).clicked() {
                 self.map.gpx_open = true;
             }
-            if ui.button("Correggi ora…").clicked() {
+            if ui.button(tx!("Correggi ora…", "Fix time…")).clicked() {
                 self.map.time_open = true;
             }
-            if ui.add_enabled(self.map.geocode_rx.is_none(), egui::Button::new("Luogo da GPS")).on_hover_text("Compila città, regione e paese (OpenStreetMap Nominatim)").clicked() {
+            if ui.add_enabled(self.map.geocode_rx.is_none(), egui::Button::new(tx!("Luogo da GPS", "Place from GPS"))).on_hover_text(tx!("Compila città, regione e paese (OpenStreetMap Nominatim)", "Fill in city, region and country (OpenStreetMap Nominatim)")).clicked() {
                 self.geocode_targets();
             }
-            if ui.button("Rimuovi posizione").clicked() {
+            if ui.button(tx!("Rimuovi posizione", "Remove location")).clicked() {
                 for idx in self.edit_targets() {
                     self.gps.remove(&idx);
                     self.write_gps_date(idx, None, Some(None));
@@ -234,7 +234,7 @@ impl App {
             }
         });
         if let Some(e) = &self.map.last_error {
-            ui.label(RichText::new(format!("Mappa non disponibile: {e}")).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tf!("Mappa non disponibile: {e}", "Map not available: {e}")).small().color(theme::TEXT_DIM()));
         }
         if let Some(rx) = &self.map.geocode_rx {
             while let Ok(msg) = rx.try_recv() {
@@ -249,7 +249,7 @@ impl App {
     fn geocode_targets(&mut self) {
         let jobs: Vec<(usize, Gps)> = self.edit_targets().into_iter().filter_map(|i| self.gps.get(&i).map(|g| (i, *g))).collect();
         if jobs.is_empty() {
-            self.status = "Nessuna foto selezionata con posizione GPS".into();
+            self.status = tx!("Nessuna foto selezionata con posizione GPS", "No selected photo with a GPS location").into();
             return;
         }
         let (tx, rx) = unbounded();
@@ -279,15 +279,15 @@ impl App {
                             .map(|(f, v)| Edit { field: f.into(), mode: Mode::Replace, text: v.clone() })
                             .collect();
                         let _ = writer_jobs.send(Job { epoch, targets: item.write_targets(), change: Change::default(), iptc: edits, item: None, seq: 0, date: None, gps: None });
-                        let _ = tx.send(format!("Luogo: {} {}", p.city, p.country));
+                        let _ = tx.send(tf!("Luogo: {} {}", "Place: {} {}", p.city, p.country));
                     }
                     Err(e) => {
-                        let _ = tx.send(format!("Geocodifica non riuscita: {e}"));
+                        let _ = tx.send(tf!("Geocodifica non riuscita: {e}", "Geocoding failed: {e}"));
                     }
                 }
                 ctx.request_repaint();
             }
-            let _ = tx.send(format!("Luogo compilato per {} foto", jobs.len()));
+            let _ = tx.send(tf!("Luogo compilato per {} foto", "Place filled in for {} photos", jobs.len()));
             ctx.request_repaint();
         });
     }
@@ -303,18 +303,18 @@ impl App {
         }
         let mut open = true;
         let mut apply = false;
-        egui::Window::new("Geotag da traccia GPX").open(&mut open).default_width(440.0).show(ctx, |ui| {
+        egui::Window::new(tx!("Geotag da traccia GPX", "Geotag from GPX track")).open(&mut open).default_width(440.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(self.map.gpx_path.as_ref().map_or("Nessun file".to_string(), |p| p.display().to_string()));
-                if ui.button("Scegli GPX…").clicked() {
+                ui.label(self.map.gpx_path.as_ref().map_or(tx!("Nessun file", "No file").to_string(), |p| p.display().to_string()));
+                if ui.button(tx!("Scegli GPX…", "Choose GPX…")).clicked() {
                     self.map.gpx_path = rfd::FileDialog::new().add_filter("GPX", &["gpx"]).pick_file();
                 }
             });
-            ui.add(egui::Slider::new(&mut self.map.gpx_offset_h, -14.0..=14.0).step_by(0.5).text("ore: orologio fotocamera rispetto a UTC"));
-            ui.label(RichText::new("Esempio: fotocamera regolata sull'ora italiana estiva = +2").small().color(theme::TEXT_DIM()));
-            ui.add(egui::Slider::new(&mut self.map.gpx_gap_min, 1.0..=60.0).text("minuti massimi tra due punti"));
+            ui.add(egui::Slider::new(&mut self.map.gpx_offset_h, -14.0..=14.0).step_by(0.5).text(tx!("ore: orologio fotocamera rispetto a UTC", "hours: camera clock relative to UTC")));
+            ui.label(RichText::new(tx!("Esempio: fotocamera regolata sull'ora italiana estiva = +2", "Example: camera set to Central European Summer Time = +2")).small().color(theme::TEXT_DIM()));
+            ui.add(egui::Slider::new(&mut self.map.gpx_gap_min, 1.0..=60.0).text(tx!("minuti massimi tra due punti", "maximum minutes between two points")));
             let n = self.edit_targets().len();
-            if ui.add_enabled(self.map.gpx_path.is_some(), egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT())).clicked() {
+            if ui.add_enabled(self.map.gpx_path.is_some(), egui::Button::new(tf!("Applica a {n} foto", "Apply to {n} photos")).fill(theme::ACCENT())).clicked() {
                 apply = true;
             }
         });
@@ -336,7 +336,7 @@ impl App {
                             None => miss += 1,
                         }
                     }
-                    self.status = format!("Geotag: {ok} foto posizionate, {miss} fuori dalla traccia");
+                    self.status = tf!("Geotag: {ok} foto posizionate, {miss} fuori dalla traccia", "Geotag: {ok} photos placed, {miss} outside the track");
                     self.map.fitted_epoch = 0;
                 }
                 Err(e) => self.status = format!("GPX: {e}"),
@@ -357,10 +357,10 @@ impl App {
         let targets = self.edit_targets();
         let first = targets.first().and_then(|i| self.dates.get(i)).cloned();
         let delta = self.map.shift[0] * 86_400 + self.map.shift[1] * 3600 + self.map.shift[2] * 60 + self.map.shift[3];
-        egui::Window::new("Correggi data e ora di scatto").open(&mut open).default_width(420.0).show(ctx, |ui| {
-            ui.label(format!("{} foto selezionate", targets.len()));
+        egui::Window::new(tx!("Correggi data e ora di scatto", "Fix capture date and time")).open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label(tf!("{} foto selezionate", "{} photos selected", targets.len()));
             egui::Grid::new("shift").num_columns(2).show(ui, |ui| {
-                for (i, l) in ["Giorni", "Ore", "Minuti", "Secondi"].iter().enumerate() {
+                for (i, l) in [tx!("Giorni", "Days"), tx!("Ore", "Hours"), tx!("Minuti", "Minutes"), tx!("Secondi", "Seconds")].iter().enumerate() {
                     ui.label(*l);
                     ui.add(egui::DragValue::new(&mut self.map.shift[i]).range(-9999..=9999));
                     ui.end_row();
@@ -369,12 +369,12 @@ impl App {
             if let Some(d) = &first {
                 ui.label(format!("{d}  →  {}", shifted(d, delta).unwrap_or_default()));
             }
-            ui.label(RichText::new("Scrive l'XMP (sidecar o JPEG) e aggiorna anche l'EXIF dei JPEG.").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("Scrive l'XMP (sidecar o JPEG) e aggiorna anche l'EXIF dei JPEG.", "Writes the XMP (sidecar or JPEG) and also updates the EXIF of JPEGs.")).small().color(theme::TEXT_DIM()));
             ui.horizontal(|ui| {
-                if ui.add_enabled(delta != 0, egui::Button::new("Applica").fill(theme::ACCENT())).clicked() {
+                if ui.add_enabled(delta != 0, egui::Button::new(tx!("Applica", "Apply")).fill(theme::ACCENT())).clicked() {
                     apply = true;
                 }
-                if ui.button("Data di scatto → data del file").clicked() {
+                if ui.button(tx!("Data di scatto → data del file", "Capture date → file date")).clicked() {
                     to_file = true;
                 }
             });
@@ -388,7 +388,7 @@ impl App {
                     n += 1;
                 }
             }
-            self.status = format!("Ora corretta su {n} foto");
+            self.status = tf!("Ora corretta su {n} foto", "Time fixed on {n} photos");
         }
         if to_file {
             let mut n = 0;
@@ -401,7 +401,7 @@ impl App {
                     }
                 }
             }
-            self.status = format!("Data aggiornata su {n} file");
+            self.status = tf!("Data aggiornata su {n} file", "Date updated on {n} files");
         }
         if !open {
             self.map.time_open = false;

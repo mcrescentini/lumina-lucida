@@ -30,6 +30,11 @@ impl Label {
         }
     }
 
+    /// Name in the interface language.
+    pub fn name(self) -> &'static str {
+        if crate::i18n::en() { self.xmp_name() } else { self.italian() }
+    }
+
     pub fn italian(self) -> &'static str {
         match self {
             Label::Red => "Rosso",

@@ -22,10 +22,10 @@ impl Kind {
     const ALL: [Kind; 4] = [Kind::Bursts, Kind::Similar, Kind::Exact, Kind::Name];
     fn label(self) -> &'static str {
         match self {
-            Kind::Exact => "Identici (contenuto)",
-            Kind::Name => "Stesso nome",
-            Kind::Similar => "Simili",
-            Kind::Bursts => "Raffiche",
+            Kind::Exact => tx!("Identici (contenuto)", "Identical (content)"),
+            Kind::Name => tx!("Stesso nome", "Same name"),
+            Kind::Similar => tx!("Simili", "Similar"),
+            Kind::Bursts => tx!("Raffiche", "Bursts"),
         }
     }
 }
@@ -125,7 +125,7 @@ impl App {
         let mut start = false;
         let mut select: Option<Vec<PathBuf>> = None;
         let mut export = false;
-        egui::Window::new("Duplicati e simili").open(&mut open).default_size([560.0, 600.0]).show(ctx, |ui| {
+        egui::Window::new(tx!("Duplicati e simili", "Duplicates and similar")).open(&mut open).default_size([560.0, 600.0]).show(ctx, |ui| {
             let d = &mut self.dupes;
             ui.horizontal_wrapped(|ui| {
                 for k in Kind::ALL {
@@ -134,19 +134,19 @@ impl App {
             });
             match d.kind {
                 Kind::Similar => {
-                    ui.add(egui::Slider::new(&mut d.threshold, 0..=24).text("tolleranza"));
-                    ui.checkbox(&mut d.ignore_rotation, "Ignora la rotazione");
+                    ui.add(egui::Slider::new(&mut d.threshold, 0..=24).text(tx!("tolleranza", "tolerance")));
+                    ui.checkbox(&mut d.ignore_rotation, tx!("Ignora la rotazione", "Ignore rotation"));
                 }
                 Kind::Bursts => {
-                    ui.add(egui::Slider::new(&mut d.gap, 1..=10).text("secondi tra gli scatti"));
-                    ui.add(egui::Slider::new(&mut d.threshold, 0..=24).text("tolleranza"));
+                    ui.add(egui::Slider::new(&mut d.gap, 1..=10).text(tx!("secondi tra gli scatti", "seconds between shots")));
+                    ui.add(egui::Slider::new(&mut d.threshold, 0..=24).text(tx!("tolleranza", "tolerance")));
                 }
                 _ => {}
             }
             ui.horizontal(|ui| {
-                let label = d.other.as_ref().map_or("Solo la cartella corrente".to_string(), |o| format!("Confronta con {}", o.display()));
+                let label = d.other.as_ref().map_or(tx!("Solo la cartella corrente", "Current folder only").to_string(), |o| tf!("Confronta con {}", "Compare with {}", o.display()));
                 ui.label(label);
-                if ui.small_button("Seconda cartella…").clicked() {
+                if ui.small_button(tx!("Seconda cartella…", "Second folder…")).clicked() {
                     d.other = rfd::FileDialog::new().pick_folder();
                 }
                 if d.other.is_some() && ui.small_button("×").clicked() {
@@ -154,10 +154,10 @@ impl App {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(d.rx.is_none(), egui::Button::new("Analizza").fill(theme::ACCENT())).clicked() {
+                if ui.add_enabled(d.rx.is_none(), egui::Button::new(tx!("Analizza", "Analyse")).fill(theme::ACCENT())).clicked() {
                     start = true;
                 }
-                if ui.add_enabled(!d.results.is_empty(), egui::Button::new("Esporta CSV…")).clicked() {
+                if ui.add_enabled(!d.results.is_empty(), egui::Button::new(tx!("Esporta CSV…", "Export CSV…"))).clicked() {
                     export = true;
                 }
             });
@@ -165,13 +165,13 @@ impl App {
                 ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
             }
             ui.separator();
-            ui.label(RichText::new(format!("{} gruppi", d.results.len())).color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tf!("{} gruppi", "{} groups", d.results.len())).color(theme::TEXT_DIM()));
             ScrollArea::vertical().show(ui, |ui| {
                 for (gi, g) in d.results.iter().enumerate() {
                     let best = g.files.iter().enumerate().filter_map(|(i, (_, s))| s.map(|s| (i, s))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{}.", gi + 1)).color(theme::TEXT_DIM()));
-                        if ui.small_button("Mostra").clicked() {
+                        if ui.small_button(tx!("Mostra", "Show")).clicked() {
                             select = Some(g.files.iter().map(|(p, _)| p.clone()).collect());
                         }
                     });
@@ -179,9 +179,9 @@ impl App {
                         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         let mut t = format!("   {name}");
                         if let Some(s) = s {
-                            t += &format!("   nitidezza {s:.0}");
+                            t += &tf!("   nitidezza {s:.0}", "   sharpness {s:.0}");
                         }
-                        let text = if Some(i) == best && g.files.len() > 1 { RichText::new(format!("{t}   ← più nitida")).color(theme::ACCENT()) } else { RichText::new(t) };
+                        let text = if Some(i) == best && g.files.len() > 1 { RichText::new(tf!("{t}   ← più nitida", "{t}   ← sharpest")).color(theme::ACCENT()) } else { RichText::new(t) };
                         ui.label(text).on_hover_text(p.display().to_string());
                     }
                     ui.add_space(4.0);
@@ -216,8 +216,8 @@ impl App {
                 }
             }
             self.status = match std::fs::write(&path, csv) {
-                Ok(()) => format!("Esportato {}", path.display()),
-                Err(e) => format!("Esportazione fallita: {e}"),
+                Ok(()) => tf!("Esportato {}", "Exported {}", path.display()),
+                Err(e) => tf!("Esportazione fallita: {e}", "Export failed: {e}"),
             };
         }
         if let Some(paths) = select {
@@ -229,7 +229,7 @@ impl App {
                 self.cmp_zoom = 1.0;
                 self.scroll_strip = true;
             } else {
-                self.status = "Il gruppo è in un'altra cartella".into();
+                self.status = tx!("Il gruppo è in un'altra cartella", "The group is in another folder").into();
             }
         }
         if !open {

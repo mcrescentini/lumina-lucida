@@ -169,11 +169,11 @@ impl App {
     pub(super) fn toggle_slideshow(&mut self, ctx: &egui::Context) {
         if self.slideshow.is_some() {
             self.slideshow = None;
-            self.status = "Slideshow fermato".into();
+            self.status = tx!("Slideshow fermato", "Slideshow stopped").into();
         } else {
             self.slideshow = Some(ctx.input(|i| i.time));
             self.mode = Mode::Viewer;
-            self.status = format!("Slideshow ogni {:.1} s (S per fermare)", self.prefs.slide_secs);
+            self.status = tf!("Slideshow ogni {:.1} s (S per fermare)", "Slideshow every {:.1} s (S to stop)", self.prefs.slide_secs);
         }
     }
 
@@ -229,8 +229,8 @@ impl App {
         let total: u32 = h[3].iter().sum::<u32>().max(1);
         let hi = h[3][250..].iter().sum::<u32>() as f32 / total as f32 * 100.0;
         let lo = h[3][..6].iter().sum::<u32>() as f32 / total as f32 * 100.0;
-        p.text(rect.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, format!("ombre {lo:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
-        p.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, format!("luci {hi:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
+        p.text(rect.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, tf!("ombre {lo:.1}%", "shadows {lo:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
+        p.text(rect.right_top() + vec2(-4.0, 2.0), Align2::RIGHT_TOP, tf!("luci {hi:.1}%", "highlights {hi:.1}%"), FontId::proportional(10.0), theme::TEXT_DIM());
     }
 
     /// Shooting days with counts; clicking one filters the view (a simple Pan View / calendar).
@@ -245,9 +245,9 @@ impl App {
             return;
         }
         ui.add_space(14.0);
-        ui.label(RichText::new("GIORNI DI SCATTO").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("GIORNI DI SCATTO", "SHOOTING DAYS")).small().color(theme::TEXT_DIM()));
         let mut pick: Option<Option<String>> = None;
-        if ui.selectable_label(self.day_filter.is_none(), "Tutti").clicked() {
+        if ui.selectable_label(self.day_filter.is_none(), tx!("Tutti", "All")).clicked() {
             pick = Some(None);
         }
         for (day, n) in days.iter().rev() {

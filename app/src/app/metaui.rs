@@ -137,7 +137,7 @@ impl App {
         });
         if key != self.metaui.key {
             if !self.metaui.dirty.is_empty() {
-                self.status = "Modifiche ai metadati non applicate scartate".into();
+                self.status = tx!("Modifiche ai metadati non applicate scartate", "Unapplied metadata changes discarded").into();
             }
             self.metaui.key = key;
             self.metaui.loaded = None;
@@ -173,7 +173,7 @@ impl App {
         }
         // The editor reloads from disk once the writer has finished (see `poll`).
         self.metaui.dirty.clear();
-        self.status = format!("Metadati applicati a {} foto", targets.len());
+        self.status = tf!("Metadati applicati a {} foto", "Metadata applied to {} photos", targets.len());
     }
 
     fn editor_edits(&self) -> Vec<Edit> {
@@ -190,7 +190,7 @@ impl App {
 
     pub(super) fn copy_metadata(&mut self) {
         let Some(map) = &self.metaui.loaded else {
-            self.status = "Metadati non ancora letti".into();
+            self.status = tx!("Metadati non ancora letti", "Metadata not read yet").into();
             return;
         };
         let edits: Vec<Edit> = map
@@ -209,7 +209,7 @@ impl App {
                 Edit { field: k.to_string(), mode: Mode::Replace, text }
             })
             .collect();
-        self.status = format!("{} campi copiati", edits.len());
+        self.status = tf!("{} campi copiati", "{} fields copied", edits.len());
         self.metaui.clip = Some(edits);
     }
 
@@ -237,15 +237,15 @@ impl App {
                 if f.group != group {
                     group = f.group;
                     ui.add_space(6.0);
-                    ui.label(RichText::new(group.to_uppercase()).small().color(theme::TEXT_DIM()));
+                    ui.label(RichText::new(iptc::group(f).to_uppercase()).small().color(theme::TEXT_DIM()));
                 }
                 let dirty = self.metaui.dirty.contains(f.id);
-                ui.label(RichText::new(f.label).color(if dirty { theme::ACCENT() } else { theme::TEXT_DIM() }));
+                ui.label(RichText::new(iptc::label(f)).color(if dirty { theme::ACCENT() } else { theme::TEXT_DIM() }));
                 let mixed = self.metaui.mixed.contains(f.id) && !dirty;
                 let text = self.metaui.text.entry(f.id).or_default();
                 let edit = if f.multiline { egui::TextEdit::multiline(text).desired_rows(3) } else { egui::TextEdit::singleline(text) };
                 // Different values across the selection: left alone unless typed into.
-                let edit = if mixed { edit.hint_text(RichText::new("(valori diversi)").italics()) } else { edit };
+                let edit = if mixed { edit.hint_text(RichText::new(tx!("(valori diversi)", "(different values)")).italics()) } else { edit };
                 let resp = ui.add(edit.desired_width(f32::INFINITY));
                 if resp.changed() {
                     self.metaui.dirty.insert(f.id);
@@ -256,39 +256,39 @@ impl App {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let label = if n > 1 { format!("Applica a {n} foto") } else { "Applica".to_string() };
-                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(label).fill(theme::ACCENT())).on_hover_text("Cmd/Ctrl+Invio").clicked() {
+                let label = if n > 1 { tf!("Applica a {n} foto", "Apply to {n} photos") } else { tx!("Applica", "Apply").to_string() };
+                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(label).fill(theme::ACCENT())).on_hover_text(tx!("Cmd/Ctrl+Invio", "Cmd/Ctrl+Enter")).clicked() {
                     apply = true;
                 }
-                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new("Annulla modifiche")).clicked() {
+                if ui.add_enabled(!self.metaui.dirty.is_empty(), egui::Button::new(tx!("Annulla modifiche", "Discard changes"))).clicked() {
                     self.metaui.invalidate();
                 }
             });
             ui.add_space(4.0);
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Modelli…").clicked() {
+                if ui.button(tx!("Modelli…", "Templates…")).clicked() {
                     self.metaui.show_templates = true;
                 }
-                if ui.button("Copia metadati").on_hover_text("Cmd/Ctrl+Maiusc+C").clicked() {
+                if ui.button(tx!("Copia metadati", "Copy metadata")).on_hover_text(tx!("Cmd/Ctrl+Maiusc+C", "Cmd/Ctrl+Shift+C")).clicked() {
                     self.copy_metadata();
                 }
-                if ui.add_enabled(self.metaui.clip.is_some(), egui::Button::new("Incolla")).on_hover_text("Cmd/Ctrl+Maiusc+V").clicked() {
+                if ui.add_enabled(self.metaui.clip.is_some(), egui::Button::new(tx!("Incolla", "Paste"))).on_hover_text(tx!("Cmd/Ctrl+Maiusc+V", "Cmd/Ctrl+Shift+V")).clicked() {
                     self.paste_metadata();
                 }
             });
             ui.add_space(8.0);
             ui.label(RichText::new("CODE REPLACEMENT").small().color(theme::TEXT_DIM()));
             let path = self.metaui.codes.path.clone();
-            ui.label(format!("{} codici · scrivi \\codice\\ nei campi", self.metaui.codes.len()));
+            ui.label(tf!("{} codici · scrivi \\codice\\ nei campi", "{} codes · type \\code\\ in the fields", self.metaui.codes.len()));
             ui.horizontal(|ui| {
-                if ui.button("Ricarica").clicked()
+                if ui.button(tx!("Ricarica", "Reload")).clicked()
                     && let Some(p) = &path
                 {
                     self.metaui.codes = Codes::load(p);
                 }
-                if ui.button("Apri file").clicked()
+                if ui.button(tx!("Apri file", "Open file")).clicked()
                     && let Some(p) = &path
                 {
                     if !p.exists() {
@@ -326,10 +326,10 @@ impl App {
         let n = self.edit_targets().len();
         let mut edits: Vec<Edit> = Vec::new();
         ui.add_space(6.0);
-        ui.label(RichText::new("KEYWORD DELLA FOTO").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("KEYWORD DELLA FOTO", "PHOTO KEYWORDS")).small().color(theme::TEXT_DIM()));
         ui.horizontal_wrapped(|ui| {
             if flat.is_empty() {
-                ui.label(RichText::new("Nessuna keyword").color(theme::TEXT_DIM()));
+                ui.label(RichText::new(tx!("Nessuna keyword", "No keywords")).color(theme::TEXT_DIM()));
             }
             for k in &flat {
                 let full = hier.iter().find(|h| h.rsplit('|').next() == Some(k.as_str()));
@@ -344,7 +344,7 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new(if n > 1 { format!("AGGIUNGI A {n} FOTO") } else { "AGGIUNGI".into() }).small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(if n > 1 { tf!("AGGIUNGI A {n} FOTO", "ADD TO {n} PHOTOS") } else { tx!("AGGIUNGI", "ADD").into() }).small().color(theme::TEXT_DIM()));
         let resp = ui.add(egui::TextEdit::singleline(&mut self.metaui.kw_input).hint_text("mare, estate, Luoghi|Italia|Roma").desired_width(f32::INFINITY));
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.metaui.kw_input.trim().is_empty() {
             let text = self.metaui.codes.expand(&std::mem::take(&mut self.metaui.kw_input));
@@ -357,10 +357,10 @@ impl App {
             self.prefs.recent_keywords.truncate(60);
             edits.push(Edit { field: "keywords".into(), mode: Mode::Append, text });
         }
-        ui.label(RichText::new("Invio per aggiungere · A|B|C crea una keyword gerarchica").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("Invio per aggiungere · A|B|C crea una keyword gerarchica", "Enter to add · A|B|C makes a hierarchical keyword")).small().color(theme::TEXT_DIM()));
         if !self.prefs.recent_keywords.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("RECENTI").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("RECENTI", "RECENT")).small().color(theme::TEXT_DIM()));
             ui.horizontal_wrapped(|ui| {
                 for k in self.prefs.recent_keywords.clone() {
                     let leaf = k.rsplit('|').next().unwrap_or(&k).to_string();
@@ -373,10 +373,10 @@ impl App {
             });
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("LIBRERIA").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("LIBRERIA", "LIBRARY")).small().color(theme::TEXT_DIM()));
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.metaui.lib_filter).hint_text("Cerca…").desired_width(130.0));
-            if ui.small_button("Importa…").on_hover_text("File di keyword esportato da Lightroom o Photo Mechanic").clicked()
+            ui.add(egui::TextEdit::singleline(&mut self.metaui.lib_filter).hint_text(tx!("Cerca…", "Search…")).desired_width(130.0));
+            if ui.small_button(tx!("Importa…", "Import…")).on_hover_text(tx!("File di keyword esportato da Lightroom o Photo Mechanic", "Keyword file exported from Lightroom or Photo Mechanic")).clicked()
                 && let Some(p) = rfd::FileDialog::new().add_filter("Keyword", &["txt"]).pick_file()
                 && let Ok(t) = std::fs::read_to_string(&p)
             {
@@ -387,14 +387,14 @@ impl App {
                 }
                 self.metaui.save_library();
             }
-            if ui.small_button("Esporta…").clicked()
+            if ui.small_button(tx!("Esporta…", "Export…")).clicked()
                 && let Some(p) = rfd::FileDialog::new().set_file_name("keyword.txt").save_file()
             {
                 let _ = std::fs::write(p, crate::keywords::serialize(&self.metaui.library));
             }
         });
         if self.metaui.library.is_empty() {
-            ui.label(RichText::new("Vuota: le keyword aggiunte vengono salvate qui, oppure importa l'esportazione di Lightroom.").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("Vuota: le keyword aggiunte vengono salvate qui, oppure importa l'esportazione di Lightroom.", "Empty: added keywords are saved here, or import Lightroom's export.")).small().color(theme::TEXT_DIM()));
         }
         let filter = self.metaui.lib_filter.trim().to_lowercase();
         let library = self.metaui.library.clone();
@@ -446,16 +446,16 @@ impl App {
         let mut open = true;
         let mut apply: Option<Vec<Edit>> = None;
         let mut save = false;
-        egui::Window::new("Modelli metadati").open(&mut open).default_size([560.0, 620.0]).show(ctx, |ui| {
+        egui::Window::new(tx!("Modelli metadati", "Metadata templates")).open(&mut open).default_size([560.0, 620.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("tpl")
-                    .selected_text(self.metaui.templates.get(self.metaui.tpl_selected).map(|t| t.name.clone()).unwrap_or_else(|| "Nessun modello".into()))
+                    .selected_text(self.metaui.templates.get(self.metaui.tpl_selected).map(|t| t.name.clone()).unwrap_or_else(|| tx!("Nessun modello", "No template").into()))
                     .show_ui(ui, |ui| {
                         for (i, t) in self.metaui.templates.iter().enumerate() {
                             ui.selectable_value(&mut self.metaui.tpl_selected, i, &t.name);
                         }
                     });
-                if ui.button("Nuovo").clicked() {
+                if ui.button(tx!("Nuovo", "New")).clicked() {
                     let edits = self
                         .metaui
                         .text
@@ -463,25 +463,25 @@ impl App {
                         .filter(|(_, v)| !v.trim().is_empty())
                         .map(|(k, v)| Edit { field: k.to_string(), mode: Mode::Replace, text: v.clone() })
                         .collect();
-                    self.metaui.templates.push(Template { name: format!("Modello {}", self.metaui.templates.len() + 1), edits });
+                    self.metaui.templates.push(Template { name: tf!("Modello {}", "Template {}", self.metaui.templates.len() + 1), edits });
                     self.metaui.tpl_selected = self.metaui.templates.len() - 1;
                     save = true;
                 }
-                if ui.add_enabled(!self.metaui.templates.is_empty(), egui::Button::new("Elimina")).clicked() {
+                if ui.add_enabled(!self.metaui.templates.is_empty(), egui::Button::new(tx!("Elimina", "Delete"))).clicked() {
                     self.metaui.templates.remove(self.metaui.tpl_selected);
                     self.metaui.tpl_selected = self.metaui.tpl_selected.saturating_sub(1);
                     save = true;
                 }
             });
-            ui.label(RichText::new("\"Nuovo\" parte dai campi compilati della foto corrente.").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("\"Nuovo\" parte dai campi compilati della foto corrente.", "\"New\" starts from the filled-in fields of the current photo.")).small().color(theme::TEXT_DIM()));
             ui.separator();
             let sel = self.metaui.tpl_selected;
             let Some(t) = self.metaui.templates.get_mut(sel) else {
-                ui.label("Crea un modello con \"Nuovo\".");
+                ui.label(tx!("Crea un modello con \"Nuovo\".", "Create a template with \"New\"."));
                 return;
             };
             ui.horizontal(|ui| {
-                ui.label("Nome");
+                ui.label(tx!("Nome", "Name"));
                 save |= ui.text_edit_singleline(&mut t.name).changed();
             });
             ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
@@ -489,7 +489,7 @@ impl App {
                     for f in iptc::FIELDS.iter().chain([&iptc::KEYWORDS]) {
                         let pos = t.edits.iter().position(|e| e.field == f.id);
                         let mut on = pos.is_some();
-                        if ui.checkbox(&mut on, f.label).changed() {
+                        if ui.checkbox(&mut on, iptc::label(f)).changed() {
                             if on {
                                 t.edits.push(Edit { field: f.id.into(), mode: Mode::Replace, text: String::new() });
                             } else if let Some(p) = pos {
@@ -514,13 +514,13 @@ impl App {
             });
             ui.separator();
             let n = self.selection.len().max(1);
-            if ui.add(egui::Button::new(format!("Applica a {n} foto")).fill(theme::ACCENT())).clicked() {
+            if ui.add(egui::Button::new(tf!("Applica a {n} foto", "Apply to {n} photos")).fill(theme::ACCENT())).clicked() {
                 apply = Some(t.edits.clone());
             }
-            ui.label(RichText::new(vars::HELP).small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM()));
         });
         if save && let Err(e) = self.metaui.save_templates() {
-            self.status = format!("Modelli non salvati: {e}");
+            self.status = tf!("Modelli non salvati: {e}", "Templates not saved: {e}");
         }
         if let Some(e) = apply {
             self.apply_iptc(e);
@@ -532,7 +532,7 @@ impl App {
 
     pub(super) fn right_tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, "Metadati"), (RightTab::Keywords, "Keyword"), (RightTab::Map, "Mappa")] {
+            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, tx!("Metadati", "Metadata")), (RightTab::Keywords, "Keyword"), (RightTab::Map, tx!("Mappa", "Map"))] {
                 if ui.selectable_label(self.metaui.tab == t, name).clicked() {
                     self.metaui.tab = t;
                 }

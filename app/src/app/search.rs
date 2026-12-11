@@ -66,7 +66,7 @@ impl App {
                     IndexMsg::Done(n) => {
                         self.search.progress = None;
                         self.search.indexing = None;
-                        self.status = format!("Indicizzazione completata: {n} foto");
+                        self.status = tf!("Indicizzazione completata: {n} foto", "Indexing complete: {n} photos");
                         break;
                     }
                 }
@@ -106,7 +106,7 @@ impl App {
 
     fn run_search(&mut self, q: Query, name: &str) {
         let Some(index) = self.index.clone() else {
-            self.status = "Indice non disponibile".into();
+            self.status = tx!("Indice non disponibile", "Index not available").into();
             return;
         };
         let hits: Vec<PathBuf> = index.all().into_iter().filter(|(p, e)| q.matches(p, e)).map(|(p, _)| p).collect();
@@ -128,7 +128,7 @@ impl App {
         let n = items.len();
         self.set_items(items, Vec::new(), None, None);
         self.collection = Some(name.to_string());
-        self.status = if total > n { format!("{n} risultati ({} su dischi non collegati)", total - n) } else { format!("{n} risultati") };
+        self.status = if total > n { tf!("{n} risultati ({} su dischi non collegati)", "{n} results ({} on disconnected drives)", total - n) } else { tf!("{n} risultati", "{n} results") };
         self.search.last = Some(name.to_string());
     }
 
@@ -137,7 +137,7 @@ impl App {
             return;
         }
         ui.add_space(14.0);
-        ui.label(RichText::new("RICERCHE SALVATE").small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(tx!("RICERCHE SALVATE", "SAVED SEARCHES")).small().color(theme::TEXT_DIM()));
         let mut run = None;
         let mut remove = None;
         for (i, s) in self.prefs.saved_searches.iter().enumerate() {
@@ -170,52 +170,52 @@ impl App {
         let mut reindex = false;
         let mut clear_cache = false;
         let index_len = self.index.as_ref().map_or(0, |i| i.len());
-        egui::Window::new("Ricerca").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        egui::Window::new(tx!("Ricerca", "Search")).open(&mut open).default_width(520.0).show(ctx, |ui| {
             let q = &mut self.search.query;
             egui::Grid::new("search").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label("Testo");
-                ui.add(egui::TextEdit::singleline(&mut q.text).hint_text("nome, keyword, didascalia, luogo, autore…").desired_width(320.0));
+                ui.label(tx!("Testo", "Text"));
+                ui.add(egui::TextEdit::singleline(&mut q.text).hint_text(tx!("nome, keyword, didascalia, luogo, autore…", "name, keyword, caption, place, creator…")).desired_width(320.0));
                 ui.end_row();
-                ui.label("Nome file");
+                ui.label(tx!("Nome file", "File name"));
                 ui.text_edit_singleline(&mut q.name);
                 ui.end_row();
-                ui.label("Keyword esatta");
+                ui.label(tx!("Keyword esatta", "Exact keyword"));
                 ui.text_edit_singleline(&mut q.keyword);
                 ui.end_row();
-                ui.label("Fotocamera");
+                ui.label(tx!("Fotocamera", "Camera"));
                 ui.text_edit_singleline(&mut q.camera);
                 ui.end_row();
-                ui.label("Obiettivo");
+                ui.label(tx!("Obiettivo", "Lens"));
                 ui.text_edit_singleline(&mut q.lens);
                 ui.end_row();
-                ui.label("Stelle minime");
+                ui.label(tx!("Stelle minime", "Minimum stars"));
                 ui.horizontal(|ui| {
-                    for (v, t) in [(0i8, "Tutte"), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, "Scartate")] {
+                    for (v, t) in [(0i8, tx!("Tutte", "All")), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, tx!("Scartate", "Rejected"))] {
                         ui.selectable_value(&mut q.min_rating, v, t);
                     }
                 });
                 ui.end_row();
-                ui.label("Etichetta");
-                egui::ComboBox::from_id_salt("q-label").selected_text(q.label.clone().unwrap_or_else(|| "Qualsiasi".into())).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut q.label, None, "Qualsiasi");
+                ui.label(tx!("Etichetta", "Label"));
+                egui::ComboBox::from_id_salt("q-label").selected_text(q.label.clone().unwrap_or_else(|| tx!("Qualsiasi", "Any").into())).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut q.label, None, tx!("Qualsiasi", "Any"));
                     for l in Label::ALL {
-                        ui.selectable_value(&mut q.label, Some(l.xmp_name().to_string()), l.italian());
+                        ui.selectable_value(&mut q.label, Some(l.xmp_name().to_string()), l.name());
                     }
                 });
                 ui.end_row();
-                ui.label("Solo con tag");
+                ui.label(tx!("Solo con tag", "Tagged only"));
                 ui.checkbox(&mut q.tagged_only, "");
                 ui.end_row();
-                ui.label("Date (AAAA-MM-GG)");
+                ui.label(tx!("Date (AAAA-MM-GG)", "Dates (YYYY-MM-DD)"));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut q.date_from).hint_text("da").desired_width(100.0));
-                    ui.add(egui::TextEdit::singleline(&mut q.date_to).hint_text("a").desired_width(100.0));
+                    ui.add(egui::TextEdit::singleline(&mut q.date_from).hint_text(tx!("da", "from")).desired_width(100.0));
+                    ui.add(egui::TextEdit::singleline(&mut q.date_to).hint_text(tx!("a", "to")).desired_width(100.0));
                 });
                 ui.end_row();
-                ui.label("Dentro la cartella");
+                ui.label(tx!("Dentro la cartella", "Inside folder"));
                 ui.text_edit_singleline(&mut q.under);
                 ui.end_row();
-                ui.label("Vicino a (lat, lon)");
+                ui.label(tx!("Vicino a (lat, lon)", "Near (lat, lon)"));
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut q.near).hint_text("45.46, 9.19").desired_width(140.0));
                     ui.add(egui::DragValue::new(&mut q.radius_km).range(0.0..=20000.0).suffix(" km"));
@@ -223,16 +223,16 @@ impl App {
                 ui.end_row();
             });
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new("Cerca").fill(theme::ACCENT())).clicked() {
+                if ui.add(egui::Button::new(tx!("Cerca", "Search")).fill(theme::ACCENT())).clicked() {
                     go = true;
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.search.save_name).hint_text("nome ricerca").desired_width(150.0));
-                if ui.add_enabled(!self.search.save_name.trim().is_empty(), egui::Button::new("Salva ricerca")).clicked() {
+                ui.add(egui::TextEdit::singleline(&mut self.search.save_name).hint_text(tx!("nome ricerca", "search name")).desired_width(150.0));
+                if ui.add_enabled(!self.search.save_name.trim().is_empty(), egui::Button::new(tx!("Salva ricerca", "Save search"))).clicked() {
                     save = true;
                 }
             });
             ui.separator();
-            ui.label(RichText::new("LIBRERIE INDICIZZATE").small().color(theme::TEXT_DIM()));
+            ui.label(RichText::new(tx!("LIBRERIE INDICIZZATE", "INDEXED LIBRARIES")).small().color(theme::TEXT_DIM()));
             let mut remove = None;
             for (i, l) in self.prefs.libraries.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -246,24 +246,24 @@ impl App {
                 self.prefs.libraries.remove(i);
             }
             ui.horizontal(|ui| {
-                if ui.button("Aggiungi libreria…").clicked() {
+                if ui.button(tx!("Aggiungi libreria…", "Add library…")).clicked() {
                     add_lib = rfd::FileDialog::new().pick_folder();
                 }
-                if ui.add_enabled(self.search.indexing.is_none() && !self.prefs.libraries.is_empty(), egui::Button::new("Reindicizza")).clicked() {
+                if ui.add_enabled(self.search.indexing.is_none() && !self.prefs.libraries.is_empty(), egui::Button::new(tx!("Reindicizza", "Reindex"))).clicked() {
                     reindex = true;
                 }
             });
             let state = match self.search.progress {
-                Some(n) => format!("Indicizzazione in corso: {n} foto…"),
-                None => format!("{index_len} foto nell'indice. Le cartelle aperte vengono indicizzate automaticamente."),
+                Some(n) => tf!("Indicizzazione in corso: {n} foto…", "Indexing: {n} photos…"),
+                None => tf!("{index_len} foto nell'indice. Le cartelle aperte vengono indicizzate automaticamente.", "{index_len} photos in the index. Opened folders are indexed automatically."),
             };
             ui.label(RichText::new(state).color(theme::TEXT_DIM()));
             ui.separator();
             if let Some(d) = cache::default_dir() {
                 let (size, n) = cache::usage(&d);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Cache miniature: {n} file, {:.1} MB", size as f64 / 1e6)).color(theme::TEXT_DIM()));
-                    if ui.small_button("Svuota").clicked() {
+                    ui.label(RichText::new(tf!("Cache miniature: {n} file, {:.1} MB", "Thumbnail cache: {n} files, {:.1} MB", size as f64 / 1e6)).color(theme::TEXT_DIM()));
+                    if ui.small_button(tx!("Svuota", "Clear")).clicked() {
                         clear_cache = true;
                     }
                 });
@@ -271,13 +271,13 @@ impl App {
         });
         if go {
             let q = self.search.query.clone();
-            self.run_search(q, "Ricerca");
+            self.run_search(q, tx!("Ricerca", "Search"));
         }
         if save {
             let name = self.search.save_name.trim().to_string();
             self.prefs.saved_searches.retain(|s| s.name != name);
             self.prefs.saved_searches.push(SavedSearch { name: name.clone(), query: self.search.query.clone() });
-            self.status = format!("Ricerca \"{name}\" salvata");
+            self.status = tf!("Ricerca \"{name}\" salvata", "Search \"{name}\" saved");
         }
         if let Some(d) = add_lib {
             if !self.prefs.libraries.contains(&d) {

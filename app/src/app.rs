@@ -69,6 +69,8 @@ struct Prefs {
     /// Update check (off by default) and where to look.
     check_updates: bool,
     update_url: String,
+    /// "auto" (system language), "it" or "en".
+    language: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,11 +86,11 @@ impl Sort {
     const ALL: [Sort; 5] = [Sort::Name, Sort::Captured, Sort::Modified, Sort::Rating, Sort::Label];
     fn label(self) -> &'static str {
         match self {
-            Sort::Name => "Nome",
-            Sort::Captured => "Data scatto",
-            Sort::Modified => "Data file",
-            Sort::Rating => "Stelle",
-            Sort::Label => "Etichetta",
+            Sort::Name => tx!("Nome", "Name"),
+            Sort::Captured => tx!("Data scatto", "Capture date"),
+            Sort::Modified => tx!("Data file", "File date"),
+            Sort::Rating => tx!("Stelle", "Stars"),
+            Sort::Label => tx!("Etichetta", "Label"),
         }
     }
 }
@@ -105,10 +107,10 @@ impl KindFilter {
     const ALL: [KindFilter; 4] = [KindFilter::All, KindFilter::Raw, KindFilter::Jpeg, KindFilter::Pairs];
     fn label(self) -> &'static str {
         match self {
-            KindFilter::All => "Tutti i file",
-            KindFilter::Raw => "Con RAW",
-            KindFilter::Jpeg => "Con JPEG",
-            KindFilter::Pairs => "Coppie RAW+JPEG",
+            KindFilter::All => tx!("Tutti i file", "All files"),
+            KindFilter::Raw => tx!("Con RAW", "With RAW"),
+            KindFilter::Jpeg => tx!("Con JPEG", "With JPEG"),
+            KindFilter::Pairs => tx!("Coppie RAW+JPEG", "RAW+JPEG pairs"),
         }
     }
 }
@@ -143,6 +145,7 @@ impl Default for Prefs {
             shortcuts: Vec::new(),
             check_updates: false,
             update_url: String::new(),
+            language: "auto".into(),
         }
     }
 }
@@ -233,6 +236,8 @@ pub struct App {
     workspace: workspace::WorkspaceUi,
     update_rx: Option<crossbeam_channel::Receiver<Result<Option<crate::update::Release>, String>>>,
     update_found: Option<crate::update::Release>,
+    /// Where to save the next frame captured with the `screenshot` action.
+    screenshot_to: Option<PathBuf>,
     displays: Vec<crate::display::Display>,
     display_rx: Option<std::sync::mpsc::Receiver<crate::display::Detection>>,
     display_now: Option<(u32, u64)>,
@@ -265,6 +270,13 @@ impl App {
         prefs.recent.retain(|p| p.is_dir());
         let mut seen = HashSet::new();
         prefs.recent = prefs.recent.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).filter(|p| seen.insert(p.clone())).collect();
+        // LUCIDA_LANG=en|it overrides the preference for this run only (screenshots, tests).
+        let lang = std::env::var("LUCIDA_LANG").unwrap_or_else(|_| prefs.language.clone());
+        crate::i18n::set_english(match lang.as_str() {
+            "en" => true,
+            "it" => false,
+            _ => !crate::i18n::system_is_italian(),
+        });
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx, prefs.light_theme);
         let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
@@ -306,7 +318,8 @@ impl App {
             map: map::MapUi::new(cc.egui_ctx.clone()),
             output: outputui::OutputUi::default(),
             auto: auto::AutoUi::default(),
-            remote_rx: crate::remote::serve(cc.egui_ctx.clone()),
+            // LUCIDA_NO_REMOTE: headless renders (README screenshots) must not take over the endpoint.
+            remote_rx: if std::env::var_os("LUCIDA_NO_REMOTE").is_some() { None } else { crate::remote::serve(cc.egui_ctx.clone()) },
             script_selecting: false,
             about_open: false,
             developed: HashSet::new(),
@@ -315,6 +328,7 @@ impl App {
             workspace: workspace::WorkspaceUi::default(),
             update_rx: None,
             update_found: None,
+            screenshot_to: None,
             displays: Vec::new(),
             display_rx: crate::display::detect_async(),
             display_now: None,
@@ -369,7 +383,7 @@ impl App {
         let scan = match catalog::scan(&dir) {
             Ok(s) => s,
             Err(e) => {
-                self.status = format!("Impossibile aprire {}: {e}", dir.display());
+                self.status = tf!("Impossibile aprire {}: {e}", "Cannot open {}: {e}", dir.display());
                 return;
             }
         };
@@ -529,7 +543,7 @@ impl App {
                         Kind::Full | Kind::Develop => self.full_req.remove(&idx),
                     };
                     if kind == Kind::Develop {
-                        self.status = format!("Sviluppo RAW non riuscito: {err}");
+                        self.status = tf!("Sviluppo RAW non riuscito: {err}", "RAW development failed: {err}");
                         continue;
                     }
                     log::warn!("{}: {err}", self.items.get(idx).map(|i| i.name.as_str()).unwrap_or("?"));
@@ -546,7 +560,7 @@ impl App {
             if let Outcome::Failed { epoch, path, err, .. } = o
                 && epoch == self.epoch
             {
-                self.status = format!("Errore salvataggio {}: {err}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                self.status = tf!("Errore salvataggio {}: {err}", "Could not save {}: {err}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
             }
         }
         if meta_changed && (self.filter_active() || self.prefs.sort != Sort::Name) {
@@ -613,7 +627,7 @@ impl App {
         if self.prefs.auto_advance && n == 1 {
             self.move_cursor(self.cursor as isize + 1, false);
         }
-        self.status = if n > 1 { format!("{n} foto aggiornate") } else { String::new() };
+        self.status = if n > 1 { tf!("{n} foto aggiornate", "{n} photos updated") } else { String::new() };
     }
 
     fn undo_redo(&mut self, undo: bool) {
@@ -625,7 +639,7 @@ impl App {
                     self.metas.insert(idx, m);
                     self.write(idx, Change::full(m));
                 }
-                self.status = format!("{} {} foto", if undo { "Annullato su" } else { "Ripristinato su" }, entry.len());
+                self.status = tf!("{} {} foto", "{} {} photos", if undo { tx!("Annullato su", "Undone on") } else { tx!("Ripristinato su", "Redone on") }, entry.len());
                 if undo { self.redo.push(Action::Meta(entry)) } else { self.undo.push(Action::Meta(entry)) }
                 if self.filter_active() {
                     self.rebuild_view();
@@ -634,13 +648,13 @@ impl App {
             Action::Files(done) if undo => {
                 let errors = crate::fileops::undo(&done);
                 self.status = match errors.first() {
-                    Some(e) => format!("Annullamento incompleto: {e}"),
-                    None => "Operazione sui file annullata".into(),
+                    Some(e) => tf!("Annullamento incompleto: {e}", "Undo incomplete: {e}"),
+                    None => tx!("Operazione sui file annullata", "File operation undone").into(),
                 };
                 let back = done.moved.first().map(|(from, _)| from.clone());
                 self.reload_folder(back);
             }
-            Action::Files(_) => self.status = "Le operazioni sui file non si possono ripetere".into(),
+            Action::Files(_) => self.status = tx!("Le operazioni sui file non si possono ripetere", "File operations cannot be redone").into(),
         }
     }
 
@@ -670,7 +684,7 @@ impl App {
     fn add_full(&mut self, ctx: &egui::Context, idx: usize, data: FullData) {
         self.full_req.remove(&idx);
         if data.source.starts_with("RAW sviluppato") && Some(idx) == self.current() {
-            self.status = format!("{} pronto (D)", data.source);
+            self.status = tf!("{} pronto (D)", "{} ready (D)", data.source);
         }
         let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
         let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
@@ -699,7 +713,7 @@ impl App {
             && self.developed.insert(cur)
         {
             self.loader.want(self.epoch, cur, raw, Kind::Develop);
-            self.status = "Anteprima piccola: sviluppo del RAW in corso…".into();
+            self.status = tx!("Anteprima piccola: sviluppo del RAW in corso…", "Small preview: developing the RAW…").into();
         }
         let c = self.cursor as isize;
         let mut order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
@@ -893,7 +907,7 @@ impl App {
             // Develop the sensor data for a real 100 % view (previews can be 1616 px).
             self.full_req.insert(idx);
             self.loader.want(self.epoch, idx, raw, Kind::Develop);
-            self.status = "Sviluppo del RAW in corso…".into();
+            self.status = tx!("Sviluppo del RAW in corso…", "Developing the RAW…").into();
         }
         let c = self.cursor as isize;
         let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };
@@ -965,20 +979,20 @@ impl App {
             ui.add_space(8.0);
             self.menus(ui);
             ui.add_space(8.0);
-            if ui.button("Apri cartella…").on_hover_text("Cmd/Ctrl+O").clicked() {
+            if ui.button(tx!("Apri cartella…", "Open folder…")).on_hover_text("Cmd/Ctrl+O").clicked() {
                 self.pick_folder();
             }
             ui.add_space(12.0);
             ui.separator();
-            if ui.selectable_label(self.mode == Mode::Grid, "Griglia").clicked() {
+            if ui.selectable_label(self.mode == Mode::Grid, tx!("Griglia", "Grid")).clicked() {
                 self.mode = Mode::Grid;
                 self.scroll_grid = true;
             }
-            if ui.selectable_label(self.mode == Mode::Viewer, "Visore").clicked() {
+            if ui.selectable_label(self.mode == Mode::Viewer, tx!("Visore", "Viewer")).clicked() {
                 self.mode = Mode::Viewer;
                 self.scroll_strip = true;
             }
-            if ui.selectable_label(self.mode == Mode::Compare, "Confronto").on_hover_text("C · 2–4 foto selezionate").clicked() {
+            if ui.selectable_label(self.mode == Mode::Compare, tx!("Confronto", "Compare")).on_hover_text(tx!("C · 2–4 foto selezionate", "C · 2–4 selected photos")).clicked() {
                 self.mode = Mode::Compare;
                 self.scroll_strip = true;
             }
@@ -987,7 +1001,7 @@ impl App {
         });
         // Second row: filters, sorting, thumbnail size.
         ui.horizontal_wrapped(|ui| {
-            ui.label("Stelle:");
+            ui.label(tx!("Stelle:", "Stars:"));
             let mut changed = false;
             let mut counts = [0usize; 7];
             for i in 0..self.items.len() {
@@ -995,15 +1009,15 @@ impl App {
                 counts[(r + 1).clamp(0, 6) as usize] += 1;
             }
             let at_least = |r: i8| counts[(r + 1) as usize..].iter().sum::<usize>();
-            for (v, txt) in [(0i8, "Tutte"), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, "Scartate")] {
+            for (v, txt) in [(0i8, tx!("Tutte", "All")), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, tx!("Scartate", "Rejected"))] {
                 let n = if v < 0 { counts[0] } else if v == 0 { self.items.len() } else { at_least(v) };
-                if ui.selectable_label(self.min_rating == v, txt).on_hover_text(format!("{n} foto")).clicked() {
+                if ui.selectable_label(self.min_rating == v, txt).on_hover_text(tf!("{n} foto", "{n} photos")).clicked() {
                     self.min_rating = v;
                     changed = true;
                 }
             }
             ui.separator();
-            ui.label("Etichetta:");
+            ui.label(tx!("Etichetta:", "Label:"));
             for l in Label::ALL {
                 let on = self.label_filter == Some(l);
                 let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
@@ -1011,12 +1025,12 @@ impl App {
                 if on {
                     ui.painter().circle_stroke(rect.center(), 8.5, Stroke::new(1.5, Color32::WHITE));
                 }
-                if resp.on_hover_text(l.italian()).clicked() {
+                if resp.on_hover_text(l.name()).clicked() {
                     self.label_filter = if on { None } else { Some(l) };
                     changed = true;
                 }
             }
-            if ui.selectable_label(self.tag_filter, "Tag").on_hover_text("Solo foto con tag").clicked() {
+            if ui.selectable_label(self.tag_filter, "Tag").on_hover_text(tx!("Solo foto con tag", "Tagged photos only")).clicked() {
                 self.tag_filter = !self.tag_filter;
                 changed = true;
             }
@@ -1027,7 +1041,7 @@ impl App {
                 }
             });
             changed |= kind != self.kind_filter;
-            if ui.selectable_label(self.stacks, "Pile").on_hover_text("Raggruppa le raffiche (scatti a meno di 1 s): una foto per pila").clicked() {
+            if ui.selectable_label(self.stacks, tx!("Pile", "Stacks")).on_hover_text(tx!("Raggruppa le raffiche (scatti a meno di 1 s): una foto per pila", "Group bursts (shots less than 1 s apart): one photo per stack")).clicked() {
                 self.stacks = !self.stacks;
                 changed = true;
             }
@@ -1037,14 +1051,14 @@ impl App {
                 self.scroll_grid = true;
             }
             ui.separator();
-            let q = ui.add(egui::TextEdit::singleline(&mut self.quick).hint_text("Filtra…").desired_width(130.0));
+            let q = ui.add(egui::TextEdit::singleline(&mut self.quick).hint_text(tx!("Filtra…", "Filter…")).desired_width(130.0));
             if q.changed() {
                 self.rebuild_view();
                 self.select_only_cursor();
                 self.scroll_grid = true;
             }
             let before = self.prefs.sort;
-            egui::ComboBox::from_id_salt("sort").selected_text(format!("Ordina: {}", self.prefs.sort.label())).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("sort").selected_text(tf!("Ordina: {}", "Sort: {}", self.prefs.sort.label())).show_ui(ui, |ui| {
                 for s in Sort::ALL {
                     ui.selectable_value(&mut self.prefs.sort, s, s.label());
                 }
@@ -1053,10 +1067,10 @@ impl App {
                 self.rebuild_view();
                 self.scroll_grid = true;
             }
-            ui.checkbox(&mut self.prefs.auto_advance, "Avanza").on_hover_text("Dopo stella/etichetta passa alla foto successiva");
+            ui.checkbox(&mut self.prefs.auto_advance, tx!("Avanza", "Advance")).on_hover_text(tx!("Dopo stella/etichetta passa alla foto successiva", "Go to the next photo after a rating or label"));
             if self.mode == Mode::Grid {
                 ui.separator();
-                ui.add(egui::Slider::new(&mut self.prefs.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Dimensione miniature");
+                ui.add(egui::Slider::new(&mut self.prefs.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text(tx!("Dimensione miniature", "Thumbnail size"));
             }
         });
     }
@@ -1065,19 +1079,19 @@ impl App {
         ui.horizontal(|ui| {
             let shown = self.view.len();
             let total = self.items.len();
-            let mut s = if shown == total { format!("{total} foto") } else { format!("{shown} di {total} foto") };
+            let mut s = if shown == total { tf!("{total} foto", "{total} photos") } else { tf!("{shown} di {total} foto", "{shown} of {total} photos") };
             if self.selection.len() > 1 {
-                s += &format!(" · {} selezionate", self.selection.len());
+                s += &tf!(" · {} selezionate", " · {} selected", self.selection.len());
             }
             if self.mode == Mode::Viewer {
                 s += &format!(" · zoom {:.0}%", self.shown_scale * ui.ctx().pixels_per_point() * 100.0);
             }
             if self.pending_writes > 0 {
-                s += &format!(" · salvataggio {}", self.pending_writes);
+                s += &tf!(" · salvataggio {}", " · saving {}", self.pending_writes);
             }
             let loading = self.thumb_req.len() + self.full_req.len();
             if loading > 0 {
-                s += &format!(" · caricamento {loading}");
+                s += &tf!(" · caricamento {loading}", " · loading {loading}");
             }
             ui.label(egui::RichText::new(s).color(theme::TEXT_DIM()));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -1093,11 +1107,11 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(6.0);
             if let Some(folder) = self.folder.clone() {
-                ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM()));
+                ui.label(egui::RichText::new(tx!("CARTELLA", "FOLDER")).small().color(theme::TEXT_DIM()));
                 let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
                 ui.label(egui::RichText::new(name).strong()).on_hover_text(folder.display().to_string());
                 if let Some(parent) = folder.parent()
-                    && ui.selectable_label(false, "..   Cartella superiore").clicked()
+                    && ui.selectable_label(false, tx!("..   Cartella superiore", "..   Parent folder")).clicked()
                 {
                     open = Some(parent.to_path_buf());
                 }
@@ -1110,13 +1124,13 @@ impl App {
                 ui.add_space(14.0);
             }
             if let Some(c) = &self.collection {
-                ui.label(egui::RichText::new("COLLEZIONE").small().color(theme::TEXT_DIM()));
+                ui.label(egui::RichText::new(tx!("COLLEZIONE", "COLLECTION")).small().color(theme::TEXT_DIM()));
                 ui.label(egui::RichText::new(c).strong());
                 ui.add_space(14.0);
             }
             self.saved_searches_panel(ui);
             ui.add_space(14.0);
-            ui.label(egui::RichText::new("RECENTI").small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("RECENTI", "RECENT")).small().color(theme::TEXT_DIM()));
             for r in &self.prefs.recent {
                 let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
                 let current = self.folder.as_ref() == Some(r);
@@ -1153,7 +1167,7 @@ impl App {
     fn info_panel(&mut self, ui: &mut Ui) {
         let Some(idx) = self.current() else {
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Nessuna foto selezionata").color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("Nessuna foto selezionata", "No photo selected")).color(theme::TEXT_DIM()));
             return;
         };
         let item = self.items[idx].clone();
@@ -1164,11 +1178,11 @@ impl App {
             ui.label(egui::RichText::new(&item.name).font(theme::semibold(14.0)));
             ui.label(egui::RichText::new(item.kinds()).color(theme::TEXT_DIM()));
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("VALUTAZIONE").small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("VALUTAZIONE", "RATING")).small().color(theme::TEXT_DIM()));
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
             let stars = paint::stars(ui.painter(), rect.left_center() + vec2(2.0, 0.0), 8.0, meta.rating.max(0), theme::STAR(), theme::TEXT_DIM(), true);
             if meta.rating < 0 {
-                ui.painter().text(pos2(stars[4].right() + 12.0, rect.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(12.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
+                ui.painter().text(pos2(stars[4].right() + 12.0, rect.center().y), Align2::LEFT_CENTER, tx!("Scartata", "Rejected"), FontId::proportional(12.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
             }
             if resp.clicked()
                 && let Some(p) = resp.interact_pointer_pos()
@@ -1178,7 +1192,7 @@ impl App {
                 action = Some(Change { rating: Some(if meta.rating == n { 0 } else { n }), ..Default::default() });
             }
             ui.horizontal(|ui| {
-                if ui.selectable_label(meta.rating < 0, "Scarta (X)").clicked() {
+                if ui.selectable_label(meta.rating < 0, tx!("Scarta (X)", "Reject (X)")).clicked() {
                     action = Some(Change { rating: Some(if meta.rating < 0 { 0 } else { -1 }), ..Default::default() });
                 }
                 let mut tagged = meta.tagged;
@@ -1187,11 +1201,11 @@ impl App {
                 }
             });
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("ETICHETTA").small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("ETICHETTA", "LABEL")).small().color(theme::TEXT_DIM()));
             ui.horizontal_wrapped(|ui| {
                 for l in Label::ALL {
                     let on = meta.label == Some(l);
-                    let text = egui::RichText::new(l.italian()).color(if on { Color32::BLACK } else { theme::TEXT() });
+                    let text = egui::RichText::new(l.name()).color(if on { Color32::BLACK } else { theme::TEXT() });
                     let b = egui::Button::new(text).fill(if on { l.color() } else { theme::FIELD() }).stroke(Stroke::new(1.0, l.color()));
                     if ui.add(b).clicked() {
                         action = Some(Change { label: Some(if on { None } else { Some(l) }), ..Default::default() });
@@ -1200,22 +1214,22 @@ impl App {
             });
             ui.add_space(10.0);
             if let Some(full) = self.fulls.get(&idx) {
-                ui.label(egui::RichText::new("ISTOGRAMMA").small().color(theme::TEXT_DIM()));
+                ui.label(egui::RichText::new(tx!("ISTOGRAMMA", "HISTOGRAM")).small().color(theme::TEXT_DIM()));
                 self.histogram_widget(ui, full);
                 ui.add_space(8.0);
             }
-            ui.label(egui::RichText::new("INFORMAZIONI").small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("INFORMAZIONI", "INFORMATION")).small().color(theme::TEXT_DIM()));
             egui::Grid::new("info-grid").max_col_width(ui.available_width() - 90.0).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 if let Some(full) = self.fulls.get(&idx) {
                     let d = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
                     ui.label(egui::RichText::new("Pixel").color(theme::TEXT_DIM()));
                     ui.label(format!("{:.0} × {:.0}", d.x, d.y));
                     ui.end_row();
-                    ui.label(egui::RichText::new("Sorgente").color(theme::TEXT_DIM()));
-                    ui.label(&full.source);
+                    ui.label(egui::RichText::new(tx!("Sorgente", "Source")).color(theme::TEXT_DIM()));
+                    ui.label(crate::i18n::source_label(&full.source));
                     ui.end_row();
                     for (k, v) in &full.exif {
-                        ui.label(egui::RichText::new(k).color(theme::TEXT_DIM()));
+                        ui.label(egui::RichText::new(crate::i18n::exif_label(k)).color(theme::TEXT_DIM()));
                         // Exposure values in the monospaced face, as PhotoSplice shows numbers.
                         let numeric = matches!(k.as_str(), "Tempo" | "Diaframma" | "ISO" | "Focale" | "Compensazione" | "Data scatto");
                         ui.label(if numeric { egui::RichText::new(v).monospace() } else { egui::RichText::new(v) });
@@ -1224,7 +1238,7 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("CARTELLA").small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tx!("CARTELLA", "FOLDER")).small().color(theme::TEXT_DIM()));
             ui.add(egui::Label::new(item.dir.display().to_string()).wrap());
             if let Some(err) = self.failed.get(&idx) {
                 ui.add_space(8.0);
@@ -1350,7 +1364,7 @@ impl App {
             let r = paint::fit_rect(img_area, paint::oriented_size(t.size, ov(&self.metas, idx, t.orientation)));
             paint::image(p, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if self.failed.contains_key(&idx) {
-            p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM());
+            p.text(img_area.center(), Align2::CENTER_CENTER, tx!("Non leggibile", "Unreadable"), FontId::proportional(11.0), theme::TEXT_DIM());
         } else {
             p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD());
         }
@@ -1374,7 +1388,7 @@ impl App {
         paint::text_clipped(p, pos2(rect.center().x, text_y), &item.name, 11.0, theme::TEXT(), side - 12.0, true);
         let row_y = text_y + 21.0;
         if meta.rating < 0 {
-            p.text(pos2(rect.left() + 8.0, row_y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(10.5), Color32::from_rgb(0xE5, 0x48, 0x4D));
+            p.text(pos2(rect.left() + 8.0, row_y), Align2::LEFT_CENTER, tx!("Scartata", "Rejected"), FontId::proportional(10.5), Color32::from_rgb(0xE5, 0x48, 0x4D));
         } else if meta.rating > 0 {
             paint::stars(p, pos2(rect.left() + 8.0, row_y), 4.5, meta.rating, theme::STAR(), theme::TEXT_DIM(), false);
         }
@@ -1391,17 +1405,17 @@ impl App {
 
     fn empty_message(&mut self, ui: &mut Ui) {
         let msg = if self.folder.is_none() {
-            "Apri una cartella (Cmd/Ctrl+O) o trascinala qui"
+            tx!("Apri una cartella (Cmd/Ctrl+O) o trascinala qui", "Open a folder (Cmd/Ctrl+O) or drop it here")
         } else if self.items.is_empty() {
-            "Nessuna immagine in questa cartella"
+            tx!("Nessuna immagine in questa cartella", "No images in this folder")
         } else {
-            "Nessuna foto corrisponde al filtro"
+            tx!("Nessuna foto corrisponde al filtro", "No photo matches the filter")
         };
         let rect = ui.max_rect();
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(15.0), theme::TEXT_DIM());
         if self.folder.is_none() {
             let b = Rect::from_center_size(rect.center() + vec2(0.0, 40.0), vec2(170.0, 30.0));
-            if ui.put(b, egui::Button::new("Apri cartella…")).clicked() {
+            if ui.put(b, egui::Button::new(tx!("Apri cartella…", "Open folder…"))).clicked() {
                 self.pick_folder();
             }
         }
@@ -1496,7 +1510,7 @@ impl App {
         painter.galley(pos2(bg.left() + 10.0, bg.center().y - galley.size().y / 2.0), galley.clone(), Color32::WHITE);
         let sx = bg.left() + 18.0 + galley.size().x;
         if meta.rating < 0 {
-            painter.text(pos2(sx, bg.center().y), Align2::LEFT_CENTER, "Scartata", FontId::proportional(11.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
+            painter.text(pos2(sx, bg.center().y), Align2::LEFT_CENTER, tx!("Scartata", "Rejected"), FontId::proportional(11.0), Color32::from_rgb(0xE5, 0x48, 0x4D));
         } else {
             paint::stars(painter, pos2(sx, bg.center().y), 5.0, meta.rating, theme::STAR(), Color32::from_white_alpha(70), true);
         }
@@ -1562,6 +1576,32 @@ impl App {
         });
     }
 
+    /// Runs a palette action (used by headless renders).
+    #[cfg(test)]
+    pub fn act(&mut self, cmd: &str) {
+        let ctx = self.ctx.clone();
+        let _ = self.run_action(cmd, &ctx);
+    }
+
+    /// Saves a frame requested by the `screenshot <path>` action.
+    fn save_screenshot(&mut self, ctx: &egui::Context) {
+        if self.screenshot_to.is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        let img = ctx.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        }));
+        if let (Some(img), Some(path)) = (img, self.screenshot_to.take()) {
+            let [w, h] = img.size;
+            let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+            if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                let _ = buf.save(&path);
+            }
+        }
+    }
+
     fn poll_update(&mut self) {
         if let Some(rx) = &self.update_rx
             && let Ok(r) = rx.try_recv()
@@ -1569,10 +1609,10 @@ impl App {
             self.update_rx = None;
             match r {
                 Ok(Some(rel)) => {
-                    self.status = format!("Disponibile Lucida {} (Vista › Informazioni)", rel.version);
+                    self.status = tf!("Disponibile Lucida {} (Vista › Informazioni)", "Lucida {} is available (View › About)", rel.version);
                     self.update_found = Some(rel);
                 }
-                Ok(None) => self.status = "Lucida è aggiornato".into(),
+                Ok(None) => self.status = tx!("Lucida è aggiornato", "Lucida is up to date").into(),
                 Err(e) => log::warn!("controllo aggiornamenti: {e}"),
             }
         }
@@ -1609,38 +1649,38 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("Informazioni su Lucida").open(&mut open).collapsible(false).default_width(440.0).show(ctx, |ui| {
+        egui::Window::new(tx!("Informazioni su Lucida", "About Lucida")).open(&mut open).collapsible(false).default_width(440.0).show(ctx, |ui| {
             ui.heading(format!("Lucida {}", env!("CARGO_PKG_VERSION")));
-            ui.label("Visualizzatore, selezione e metadati per JPEG e RAW. Interamente in Rust.");
+            ui.label(tx!("Visualizzatore, selezione e metadati per JPEG e RAW. Interamente in Rust.", "Viewer, culling and metadata for JPEG and RAW. Entirely in Rust."));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Licenza: MIT OR Apache-2.0").strong());
-            ui.label("Contiene codice di PhotoSplice (decoder RAW, gestione colore, codec) — MIT OR Apache-2.0.");
-            ui.label("Funzioni ispirate a Geeqie (GPL-2.0; nessun codice copiato), Photo Mechanic e Adobe Bridge.");
-            ui.label("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.");
-            ui.label("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.");
+            ui.label(egui::RichText::new(tx!("Licenza: MIT OR Apache-2.0", "Licence: MIT OR Apache-2.0")).strong());
+            ui.label(tx!("Contiene codice di PhotoSplice (decoder RAW, gestione colore, codec) — MIT OR Apache-2.0.", "Contains code from PhotoSplice (RAW decoder, colour management, codecs) — MIT OR Apache-2.0."));
+            ui.label(tx!("Funzioni ispirate a Geeqie (GPL-2.0; nessun codice copiato), Photo Mechanic e Adobe Bridge.", "Features inspired by Geeqie (GPL-2.0; no code copied), Photo Mechanic and Adobe Bridge."));
+            ui.label(tx!("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.", "Maps © OpenStreetMap contributors (ODbL). Geocoding: Nominatim."));
+            ui.label(tx!("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.", "Full list of libraries: THIRD-PARTY-NOTICES.md."));
             ui.add_space(6.0);
             if let Some(d) = self.display_now.and_then(|(id, _)| self.displays.iter().find(|d| d.id == id)) {
-                ui.label(egui::RichText::new(format!("Schermo: {} · profilo {}", d.name, d.profile_name.as_deref().unwrap_or("sconosciuto"))).small().color(theme::TEXT_DIM()));
+                ui.label(egui::RichText::new(tf!("Schermo: {} · profilo {}", "Display: {} · profile {}", d.name, d.profile_name.as_deref().unwrap_or("sconosciuto"))).small().color(theme::TEXT_DIM()));
             } else {
-                ui.label(egui::RichText::new("Schermo: profilo sRGB (gestione colore del monitor non attiva)").small().color(theme::TEXT_DIM()));
+                ui.label(egui::RichText::new(tx!("Schermo: profilo sRGB (gestione colore del monitor non attiva)", "Display: sRGB profile (monitor colour management off)")).small().color(theme::TEXT_DIM()));
             }
             ui.separator();
-            ui.checkbox(&mut self.prefs.check_updates, "Controlla gli aggiornamenti all'avvio");
+            ui.checkbox(&mut self.prefs.check_updates, tx!("Controlla gli aggiornamenti all'avvio", "Check for updates at startup"));
             ui.horizontal(|ui| {
-                ui.label("Indirizzo");
+                ui.label(tx!("Indirizzo", "Address"));
                 ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text("https://…/latest.json").desired_width(260.0));
-                if ui.add_enabled(!self.prefs.update_url.trim().is_empty() && self.update_rx.is_none(), egui::Button::new("Controlla ora")).clicked() {
+                if ui.add_enabled(!self.prefs.update_url.trim().is_empty() && self.update_rx.is_none(), egui::Button::new(tx!("Controlla ora", "Check now"))).clicked() {
                     self.start_update_check();
                 }
             });
             if let Some(r) = &self.update_found {
-                ui.label(egui::RichText::new(format!("Nuova versione {}: {}", r.version, r.notes)).color(theme::ACCENT()));
-                if ui.button("Scarica").clicked() {
+                ui.label(egui::RichText::new(tf!("Nuova versione {}: {}", "New version {}: {}", r.version, r.notes)).color(theme::ACCENT()));
+                if ui.button(tx!("Scarica", "Download")).clicked() {
                     let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" }).arg(&r.url).spawn();
                 }
             }
             let mode = if crate::paths::is_portable() { "portabile" } else { "standard" };
-            ui.label(egui::RichText::new(format!("Modalità {mode} · impostazioni in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
+            ui.label(egui::RichText::new(tf!("Modalità {mode} · impostazioni in {}", "{mode} mode · settings in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
         });
         if !open {
             self.about_open = false;
@@ -1675,6 +1715,7 @@ impl eframe::App for App {
         self.hot_folder_tick(&ctx);
         self.about_window(&ctx);
         self.poll_update();
+        self.save_screenshot(&ctx);
         self.shortcuts_window(&ctx);
         self.sync_display(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));

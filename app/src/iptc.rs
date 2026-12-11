@@ -69,6 +69,53 @@ pub const FIELDS: &[Field] = &[
 pub const KEYWORDS: Field = f("keywords", "Keyword", "Keyword", DC, "dc", "subject", Shape::Bag, false);
 pub const HIER_KEYWORDS: Field = f("hier_keywords", "Keyword gerarchiche", "Keyword", LR, "lr", "hierarchicalSubject", Shape::Bag, false);
 
+/// Field label and group in the interface language.
+pub fn label(f: &Field) -> &'static str {
+    if !crate::i18n::en() {
+        return f.label;
+    }
+    match f.id {
+        "title" => "Title",
+        "headline" => "Headline",
+        "description" => "Caption",
+        "event" => "Event",
+        "persons" => "Persons shown",
+        "category" => "Category",
+        "supp_categories" => "Supplemental categories",
+        "urgency" => "Urgency (1–8)",
+        "creator" => "Creator",
+        "creator_title" => "Creator's job title",
+        "credit" => "Credit line",
+        "source" => "Source",
+        "rights" => "Copyright",
+        "usage_terms" => "Rights usage terms",
+        "web_statement" => "Copyright URL",
+        "instructions" => "Instructions",
+        "job_id" => "Job ID",
+        "sublocation" => "Sublocation",
+        "city" => "City",
+        "state" => "State/Province",
+        "country" => "Country",
+        "country_code" => "Country code (ISO)",
+        "date_created" => "Date created",
+        "keywords" => "Keywords",
+        _ => f.label,
+    }
+}
+
+pub fn group(f: &Field) -> &'static str {
+    if !crate::i18n::en() {
+        return f.group;
+    }
+    match f.group {
+        "Contenuto" => "Content",
+        "Autore" => "Creator",
+        "Diritti" => "Rights",
+        "Luogo" => "Location",
+        other => other,
+    }
+}
+
 pub fn field(id: &str) -> Option<Field> {
     FIELDS.iter().chain([&KEYWORDS, &HIER_KEYWORDS]).find(|f| f.id == id).copied()
 }
@@ -108,10 +155,10 @@ impl Mode {
     pub const ALL: [Mode; 4] = [Mode::Replace, Mode::Append, Mode::Clear, Mode::Remove];
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Replace => "Sostituisci",
-            Mode::Append => "Aggiungi",
-            Mode::Clear => "Svuota",
-            Mode::Remove => "Rimuovi voci",
+            Mode::Replace => tx!("Sostituisci", "Replace"),
+            Mode::Append => tx!("Aggiungi", "Append"),
+            Mode::Clear => tx!("Svuota", "Clear"),
+            Mode::Remove => tx!("Rimuovi voci", "Remove entries"),
         }
     }
 }
