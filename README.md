@@ -1,51 +1,136 @@
-# Lucida
+<p align="center">
+  <img src="assets/icon-256.png" alt="Lucida" width="128" height="128">
+</p>
 
-Fast photo viewer, culler and metadata tagger for JPEG and RAW, written entirely in Rust
-(egui + wgpu: Metal on macOS, Vulkan/DX12 on Windows, Vulkan/GL on Linux). One executable,
-nothing else to install.
+<h1 align="center">Lucida</h1>
 
-- Plan and design: [`docs/roadmaps/`](docs/roadmaps/README.md)
-- What is done and what is left: [`docs/roadmaps/STATO.md`](docs/roadmaps/STATO.md)
+<p align="center">
+  <strong>Visualizzatore, selezione e metadati per foto JPEG e RAW. Velocissimo, interamente in Rust.</strong><br>
+  macOS · Windows · Linux — un solo programma, niente da installare.
+</p>
 
-## Run
+<p align="center">
+  <a href="README.en.md">English</a> ·
+  <a href="#funzioni">Funzioni</a> ·
+  <a href="#compilare-e-avviare">Compilare</a> ·
+  <a href="#tasti-principali">Tasti</a> ·
+  <a href="docs/roadmaps/README.md">Roadmap</a> ·
+  <a href="#licenza">Licenza</a>
+</p>
+
+---
+
+Lucida nasce per chi deve **scorrere, scartare, valutare e didascalizzare** centinaia di foto in fretta,
+come in Photo Mechanic, con la ricchezza di funzioni di Geeqie e Adobe Bridge. Apre le cartelle all'istante
+usando le **anteprime che le fotocamere incorporano nei RAW**, scrive stelle, etichette e IPTC in **XMP
+standard** leggibile da Lightroom, Bridge, Capture One e Photo Mechanic, e usa la **GPU** (Metal, Vulkan,
+DirectX 12) per disegnare l'interfaccia.
+
+![Griglia](docs/screenshots/it-grid.jpg)
+
+## Funzioni
+
+**Visualizzazione**
+- Griglia di miniature, visore con zoom fino al 100% e filmstrip, schermo intero, slideshow
+- Confronto di 2–4 foto con zoom sincronizzato, lente al 100%
+- Focus peaking e luci/ombre bruciate per scartare al volo i mossi e le esposizioni sbagliate
+- Istogramma, overlay con i dati di scatto, colori convertiti nel profilo ICC del monitor
+
+![Visore](docs/screenshots/it-viewer.jpg)
+
+**RAW e formati**
+- Anteprime incorporate di Sony, Fujifilm, Canon, Nikon, Olympus/OM, Panasonic, DNG e altri
+- Sviluppo automatico del RAW quando l'anteprima è piccola (es. DNG dei droni DJI, vecchie Sony)
+- JPEG, HEIC, JPEG XL, PNG, TIFF, WebP e GIF animati, PSD/PSB, PDF, SVG, EXR, FITS, DDS, foto 3D MPO/JPS,
+  archivi ZIP/CBZ, fotogrammi dei video
+
+**Selezione e metadati**
+- Stelle, scarto, etichette colore e tag compatibile Photo Mechanic, con annulla/ripeti
+- Editor IPTC completo (titolo, didascalia, autore, copyright, luogo…), anche su più foto con valori diversi
+- Modelli con variabili (`{date}`, `{camera}`, `{seq:4}`…), code replacement, keyword gerarchiche e
+  libreria importabile da Lightroom
+- XMP nei sidecar dei RAW (conservando le regolazioni di Lightroom) e nei JPEG, più IPTC-IIM per i software
+  più vecchi; scrittura atomica, mai sui dati dell'immagine
+
+![Confronto con focus peaking](docs/screenshots/it-compare.jpg)
+
+**File, ricerca, luoghi**
+- Importazione da scheda con rinomina, cartelle per data, backup e modello IPTC
+- Copia/sposta/rinomina a gruppi RAW+JPEG+XMP, smistamento con un tasto, collezioni
+- Indice di ricerca, ricerche salvate, duplicati, scatti simili e raffiche con lo scatto più nitido suggerito
+- Mappa OpenStreetMap, geotag da clic o traccia GPX, correzione dell'ora, luogo dalle coordinate
+
+![Mappa](docs/screenshots/it-map.jpg)
+
+**Output e automazione**
+- Esportazione JPEG/PNG/TIFF con ridimensionamento, nitidezza e filigrana, contact sheet PDF, stampa,
+  galleria web
+- Palette comandi, scorciatoie personalizzabili, spazi di lavoro, script Rhai, controllo remoto da
+  riga di comando, cartella attiva per lo scatto tethered
+- Interfaccia in italiano e inglese, tema scuro e chiaro, modalità portabile
+
+![Metadati](docs/screenshots/it-metadata.jpg)
+
+## Compilare e avviare
+
+Serve solo [Rust](https://rustup.rs) (stabile). Nessuna libreria esterna.
 
 ```sh
-cargo run --release -- /path/to/folder        # or a file: opens it in the viewer
-cargo test -p lucida                          # tests (RAW corpus tests need target/corpus)
-./packaging/macos/bundle.sh                   # Lucida.app + .dmg in target/dist
+cargo run --release -- /percorso/della/cartella   # oppure un file: si apre nel visore
+cargo test -p lucida                              # test
+./packaging/macos/bundle.sh                       # Lucida.app e .dmg in target/dist
 ```
 
-Command line:
+Pacchetti per Windows (`packaging/windows/build.ps1`, ZIP e MSI) e Linux (`packaging/linux/build.sh`:
+tar.gz, deb, rpm, AppImage; Flatpak in `packaging/linux/flatpak`). Il workflow `release.yml` li costruisce
+tutti a ogni tag `v*`.
+
+Riga di comando:
 
 ```sh
-lucida --remote rating.set 3       # control a running Lucida (any action of the palette)
-lucida --remote list               # photos currently shown
-lucida cache maintain <folder>     # build thumbnails ahead of time
-lucida index <folder>              # add a folder tree to the search index
-lucida completions bash|zsh
+lucida --remote rating.set 3       # comanda un Lucida già aperto (qualsiasi azione della palette)
+lucida --remote list               # foto mostrate
+lucida cache maintain <cartella>   # prepara le miniature
+lucida index <cartella>            # aggiunge una cartella all'indice di ricerca
 ```
 
-## Main keys
+## Tasti principali
 
-| Key | Action |
+| Tasto | Azione |
 |:--|:--|
-| Arrows, Home/End, PgUp/PgDn | Move (Shift extends the selection) |
-| Enter / Space · Esc | Grid ↔ viewer · back |
-| 0–5 · X / U · 6–9 (Shift+9 purple) · T | Stars · reject / unreject · colour labels · tag |
-| C · L · J · P · D | Compare · loupe · clipping · focus peaking · develop RAW for a true 100 % |
-| Z / double click · wheel · F | Fit ↔ 100 % · zoom · full screen |
-| S · R · O | Slideshow · random photo · overlay |
-| Cmd/Ctrl+Z · Shift+Cmd/Ctrl+Z | Undo · redo |
-| Cmd/Ctrl+K | Command palette |
-| Cmd/Ctrl+I · Cmd/Ctrl+Shift+K | IPTC editor · keywords |
-| Cmd/Ctrl+Shift+C / V | Copy / paste metadata |
-| Cmd/Ctrl+F · Cmd/Ctrl+Shift+I | Search · import from card |
-| Cmd/Ctrl+Shift+E · Cmd/Ctrl+P | Export · print |
-| F2 · Cmd/Ctrl+Backspace · Cmd/Ctrl+[ ] | Rename · trash · rotate |
-| Alt+1…9 | Sort Manager destinations |
+| Frecce, Home/Fine, PagSu/PagGiù | Spostarsi (Maiusc estende la selezione) |
+| Invio / Spazio · Esc | Griglia ↔ visore · indietro |
+| 0–5 · X / U · 6–9 (Maiusc+9 viola) · T | Stelle · scarta / annulla · etichette · tag |
+| C · L · J · P · D | Confronto · lente · luci/ombre · focus peaking · sviluppa RAW |
+| Z / doppio clic · rotella · F | Adatta ↔ 100% · zoom · schermo intero |
+| Cmd/Ctrl+K | Palette comandi |
+| Cmd/Ctrl+I · Cmd/Ctrl+Maiusc+K | Metadati · keyword |
+| Cmd/Ctrl+Maiusc+C / V | Copia / incolla metadati |
+| Cmd/Ctrl+F · Cmd/Ctrl+Maiusc+I | Ricerca · importa da scheda |
+| Cmd/Ctrl+Maiusc+E · Cmd/Ctrl+P | Esporta · stampa |
+| Alt+1…9 · Cmd+Alt+1…9 | Smistamento · spazi di lavoro |
 
-## Licence
+Tutti i tasti si possono cambiare in *Strumenti › Scorciatoie da tastiera*.
 
-MIT OR Apache-2.0. `crates/raw`, `crates/cms` and `crates/codecs` come from
-[PhotoSplice](https://github.com/eolix/photosplice) (MIT OR Apache-2.0); see their README and
-licence files and [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+## Stato del progetto
+
+Versione 0.1: tutte le funzioni elencate sono implementate e coperte da test automatici (anche su RAW reali
+Sony e Fujifilm). Cosa manca e cosa è stato verificato è descritto in
+[docs/roadmaps/STATO.md](docs/roadmaps/STATO.md); la compatibilità dei metadati in
+[docs/roadmaps/INTEROP.md](docs/roadmaps/INTEROP.md).
+
+## Ringraziamenti
+
+- [PhotoSplice](https://github.com/eolix/photosplice): decoder RAW, gestione colore ICC, codec, lettore PSD,
+  font e tema (MIT OR Apache-2.0)
+- [Geeqie](https://www.geeqie.org/): l'elenco delle funzioni di riferimento (nessun codice copiato)
+- [egui](https://github.com/emilk/egui) e [wgpu](https://wgpu.rs) per l'interfaccia,
+  [hayro](https://github.com/LaurenzV/hayro), [resvg](https://github.com/linebender/resvg),
+  [jxl-oxide](https://github.com/tirr-c/jxl-oxide), [redb](https://github.com/cberner/redb),
+  [Rhai](https://rhai.rs) e le altre librerie in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+- Mappe © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+- Foto degli screenshot: campioni RAW di pubblico dominio (CC0) da [raw.pixls.us](https://raw.pixls.us)
+
+## Licenza
+
+A scelta [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
