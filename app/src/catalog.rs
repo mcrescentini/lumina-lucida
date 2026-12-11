@@ -11,7 +11,7 @@ pub const RAW_EXT: &[&str] = &[
 pub const JPEG_EXT: &[&str] = &["jpg", "jpeg", "jpe"];
 pub const OTHER_EXT: &[&str] = &[
     "png", "tif", "tiff", "webp", "gif", "bmp", "heic", "heif", "hif", "exr", "hdr", "fits", "fit", "fts", "dds", "pnm", "pbm", "pgm", "ppm",
-    "pam", "pfm", "pcx", "xpm", "qoi", "dpx", "cin", "tga", "ico", "cur", "psd", "psb",
+    "pam", "pfm", "pcx", "xpm", "qoi", "dpx", "cin", "tga", "ico", "cur", "psd", "psb", "pdf",
 ];
 
 pub fn ext_of(p: &Path) -> String {

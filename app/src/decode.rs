@@ -202,6 +202,24 @@ fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
     Ok(rgb)
 }
 
+/// First page of a PDF, rendered on white with hayro (pure Rust, the library PhotoSplice uses to read
+/// PDFs) at about `long` pixels on the longest side.
+fn decode_pdf(b: &[u8], long: u32) -> Result<Rgb, String> {
+    use hayro::hayro_syntax::Pdf;
+    let pdf = Pdf::new(b.to_vec()).map_err(|e| format!("PDF: {e:?}"))?;
+    let pages = pdf.pages();
+    let page = pages.first().ok_or("PDF senza pagine")?;
+    let (w, h) = page.render_dimensions();
+    let scale = (long as f32 / w.max(h).max(1.0)).clamp(0.05, 8.0);
+    let settings = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
+    let cache = hayro::RenderCache::new();
+    let pm = hayro::render(page, &cache, &Default::default(), &Default::default(), &settings);
+    let (pw, ph) = (usize::from(pm.width()), usize::from(pm.height()));
+    let rgba = pm.data_as_u8_slice();
+    let px = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    Ok(Rgb { w: pw, h: ph, px })
+}
+
 /// Formats beyond JPEG/RAW through PhotoSplice's codecs (HEIC, EXR, FITS, DDS, DPX…), with the
 /// `image` crate as fallback. Alpha is composited over mid grey; embedded ICC profiles are honoured.
 fn decode_other(b: &[u8]) -> Result<Rgb, String> {
@@ -357,6 +375,10 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
+    } else if catalog::ext_of(path) == "pdf" {
+        let rgb = decode_pdf(bytes, want.clamp(THUMB_PX, SCREEN_PX))?;
+        let desc = format!("PDF pagina 1, {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
     } else if matches!(catalog::ext_of(path).as_str(), "psd" | "psb") {
         let rgb = decode_psd(bytes)?;
         let desc = format!("PSD {}×{}", rgb.w, rgb.h);

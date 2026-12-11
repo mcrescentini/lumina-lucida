@@ -326,3 +326,19 @@ fn user_dji_dng_develops() {
     println!("DJI DNG developed {:?} in {:?}", f.size, t.elapsed());
     assert!(f.size[0] > 3000);
 }
+
+#[test]
+fn renders_first_pdf_page() {
+    // A contact sheet made by Lucida itself is a convenient real PDF.
+    let dir = tempfile::tempdir().unwrap();
+    image::RgbImage::from_pixel(300, 200, image::Rgb([10, 120, 220])).save(dir.path().join("p.jpg")).unwrap();
+    let items = catalog::scan(dir.path()).unwrap().items;
+    std::fs::write(dir.path().join("sheet.pdf"), crate::output::contact_sheet(&items, 2, 2, "Titolo", "{filename}", |_| {})).unwrap();
+    let f = decode::full(&dir.path().join("sheet.pdf")).unwrap();
+    assert!(f.size[1] > f.size[0], "A4 portrait: {:?}", f.size);
+    assert!(f.source.starts_with("PDF"));
+    let blueish = f.screen.pixels.iter().filter(|p| p.b() > 180 && p.r() < 60).count();
+    assert!(blueish > 100, "the embedded photo is drawn");
+    let t = decode::thumb(&dir.path().join("sheet.pdf")).unwrap();
+    assert_eq!(t.image.size[1], 384);
+}
