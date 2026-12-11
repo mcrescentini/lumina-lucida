@@ -22,6 +22,20 @@ impl App {
                 tex = l;
             }
         }
+        // Animated GIF/WebP: the frame for the current time, and a repaint when it changes.
+        if !full.frames.is_empty() {
+            let total: u32 = full.frames.iter().map(|f| f.1).sum::<u32>().max(1);
+            let now = (painter.ctx().input(|i| i.time) * 1000.0) as u64 % u64::from(total);
+            let mut acc = 0u64;
+            for (t, ms) in &full.frames {
+                acc += u64::from(*ms);
+                if now < acc {
+                    tex = t;
+                    painter.ctx().request_repaint_after(std::time::Duration::from_millis(acc - now));
+                    break;
+                }
+            }
+        }
         paint::image(painter, tex.id(), img_rect, o, Color32::WHITE);
         if self.show_clip {
             paint::image(painter, full.clip.id(), img_rect, o, Color32::WHITE);

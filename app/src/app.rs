@@ -18,6 +18,8 @@ mod metaui;
 
 #[cfg(test)]
 pub use metaui::common_values as common_values_for_tests;
+#[cfg(test)]
+pub use files::extract_archive as extract_archive_for_tests;
 mod outputui;
 mod search;
 mod view;
@@ -146,6 +148,8 @@ struct Full {
     full: Option<TextureHandle>,
     /// Smaller levels, largest first.
     levels: Vec<TextureHandle>,
+    /// Animation frames and their durations (ms).
+    frames: Vec<(TextureHandle, u32)>,
     clip: TextureHandle,
     peak: TextureHandle,
     hist: Box<[[u32; 256]; 4]>,
@@ -324,7 +328,9 @@ impl App {
 
     /// Opens a folder, or the folder of a file with that file selected.
     fn open_path(&mut self, p: &Path) {
-        if p.is_dir() {
+        if matches!(catalog::ext_of(p).as_str(), "zip" | "cbz") {
+            self.open_archive(p);
+        } else if p.is_dir() {
             self.open_folder(p.to_path_buf(), None);
         } else if let Some(parent) = p.parent() {
             self.open_folder(parent.to_path_buf(), Some(p.to_path_buf()));
@@ -628,10 +634,11 @@ impl App {
         }
         let screen = ctx.load_texture(format!("screen-{idx}"), data.screen, TextureOptions::LINEAR);
         let full = data.full.map(|f| ctx.load_texture(format!("full-{idx}"), f, TextureOptions::LINEAR));
+        let frames = data.frames.into_iter().enumerate().map(|(n, (f, ms))| (ctx.load_texture(format!("frame{n}-{idx}"), f, TextureOptions::LINEAR), ms)).collect();
         let levels = data.levels.into_iter().enumerate().map(|(n, l)| ctx.load_texture(format!("lvl{n}-{idx}"), l, TextureOptions::LINEAR)).collect();
         let clip = ctx.load_texture(format!("clip-{idx}"), data.clipping, TextureOptions::NEAREST);
         let peak = ctx.load_texture(format!("peak-{idx}"), data.peaking, TextureOptions::LINEAR);
-        self.fulls.insert(idx, Full { screen, full, levels, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
+        self.fulls.insert(idx, Full { screen, full, levels, frames, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
     }
 
     fn want_thumb(&mut self, idx: usize) {
@@ -1284,6 +1291,11 @@ impl App {
         } else {
             p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD());
         }
+        if item.other.as_deref().is_some_and(catalog::is_video) {
+            let badge = Rect::from_min_size(img_area.min + vec2(4.0, 4.0), vec2(40.0, 15.0));
+            p.rect_filled(badge, CornerRadius::same(3), Color32::from_black_alpha(160));
+            p.text(badge.center(), Align2::CENTER_CENTER, "VIDEO", FontId::proportional(9.5), Color32::WHITE);
+        }
         if item.raw.is_some() && item.jpeg.is_some() {
             let badge = Rect::from_min_size(img_area.min + vec2(4.0, 4.0), vec2(56.0, 15.0));
             p.rect_filled(badge, CornerRadius::same(3), Color32::from_black_alpha(160));
@@ -1358,7 +1370,12 @@ impl App {
                 new_scale *= pinch * (scroll / 400.0).exp();
             }
             if resp.double_clicked() {
-                new_scale = if matches!(self.zoom, Zoom::Fit) { 1.0 / ppp } else { fit };
+                if self.items[idx].other.as_deref().is_some_and(catalog::is_video) {
+                    // A video plays in the system player.
+                    metaui::open_in_os(self.items[idx].display());
+                } else {
+                    new_scale = if matches!(self.zoom, Zoom::Fit) { 1.0 / ppp } else { fit };
+                }
             }
             new_scale = new_scale.clamp(fit.min(0.02), 16.0 / ppp);
             if (new_scale - scale).abs() > f32::EPSILON {

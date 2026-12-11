@@ -209,6 +209,18 @@ impl App {
         };
     }
 
+    /// Opens a ZIP/CBZ archive: its images are extracted once into the cache and shown as a folder.
+    pub(super) fn open_archive(&mut self, path: &Path) {
+        match extract_archive(path) {
+            Ok((dir, n)) => {
+                self.open_folder(dir, None);
+                self.collection = Some(format!("Archivio: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                self.status = format!("{n} immagini dall'archivio (copie di sola lettura in cache)");
+            }
+            Err(e) => self.status = format!("Archivio: {e}"),
+        }
+    }
+
     fn open_collection(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter("Collezione Lucida", &["lucida-collection", "gqv"]).pick_file() else { return };
         let Ok(text) = std::fs::read_to_string(&path) else { return };
@@ -262,6 +274,11 @@ impl App {
             if ui.button("Apri collezione…").clicked() {
                 self.open_collection();
             }
+            if ui.button("Apri archivio ZIP/CBZ…").clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter("Archivi", &["zip", "cbz"]).pick_file()
+            {
+                self.open_archive(&p);
+            }
         });
         ui.menu_button("Vista", |ui| {
             ui.checkbox(&mut self.prefs.monitor_color, "Colori del monitor (profilo ICC)").on_hover_text("Converte le foto nel profilo dello schermo su cui si trova la finestra");
@@ -275,6 +292,18 @@ impl App {
             ui.checkbox(&mut self.loupe, "Lente 100%   L");
             ui.checkbox(&mut self.show_clip, "Luci/ombre bruciate   J");
             ui.checkbox(&mut self.show_peak, "Focus peaking   P");
+            ui.separator();
+            ui.label("Foto 3D (MPO/JPS)");
+            let mut st = crate::decode::STEREO.load(std::sync::atomic::Ordering::Relaxed);
+            let before = st;
+            ui.radio_value(&mut st, 0, "Solo occhio sinistro");
+            ui.radio_value(&mut st, 1, "Anaglifo rosso/ciano");
+            ui.radio_value(&mut st, 2, "Affiancate");
+            if st != before {
+                crate::decode::STEREO.store(st, std::sync::atomic::Ordering::Relaxed);
+                self.fulls.clear();
+                self.full_req.clear();
+            }
             ui.separator();
             ui.label("Overlay (O)");
             ui.radio_value(&mut self.prefs.osd_level, 0, "Nessuno");
@@ -673,4 +702,36 @@ impl App {
             self.files.editors_open = false;
         }
     }
+}
+
+/// Extracts the images of a ZIP archive into the cache (once per archive version).
+pub fn extract_archive(path: &Path) -> Result<(PathBuf, usize), String> {
+    let key = crate::cache::key(path).ok_or("archivio non leggibile")?;
+    let dir = crate::paths::cache_dir().ok_or("cache non disponibile")?.join("archives").join(key);
+    let done = dir.join(".complete");
+    if done.exists() {
+        let n = std::fs::read_dir(&dir).map(|r| r.count().saturating_sub(1)).unwrap_or(0);
+        return Ok((dir, n));
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    let mut n = 0;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        // Flatten folders; keep only images we can show; never trust names from the archive.
+        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
+        if name.starts_with('.') || !catalog::is_image_or_sidecar(Path::new(&name)) {
+            continue;
+        }
+        let out = dir.join(format!("{:04}_{name}", i));
+        let mut w = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut w).map_err(|e| e.to_string())?;
+        n += 1;
+    }
+    std::fs::write(&done, b"").map_err(|e| e.to_string())?;
+    Ok((dir, n))
 }

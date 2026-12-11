@@ -11,7 +11,9 @@ pub const RAW_EXT: &[&str] = &[
 pub const JPEG_EXT: &[&str] = &["jpg", "jpeg", "jpe"];
 pub const OTHER_EXT: &[&str] = &[
     "png", "tif", "tiff", "webp", "gif", "bmp", "heic", "heif", "hif", "exr", "hdr", "fits", "fit", "fts", "dds", "pnm", "pbm", "pgm", "ppm",
-    "pam", "pfm", "pcx", "xpm", "qoi", "dpx", "cin", "tga", "ico", "cur", "psd", "psb", "pdf",
+    "pam", "pfm", "pcx", "xpm", "qoi", "dpx", "cin", "tga", "ico", "cur", "psd", "psb", "pdf", "svg", "svgz", "jxl", "avif", "jp2", "j2k", "mpo", "jps",
+    // Video: poster frame from the system thumbnailer, played by the default app.
+    "mov", "mp4", "m4v", "avi", "mts", "m2ts", "mkv",
 ];
 
 pub fn ext_of(p: &Path) -> String {
@@ -20,6 +22,12 @@ pub fn ext_of(p: &Path) -> String {
 
 pub fn is_raw(p: &Path) -> bool {
     RAW_EXT.contains(&ext_of(p).as_str())
+}
+
+pub const VIDEO_EXT: &[&str] = &["mov", "mp4", "m4v", "avi", "mts", "m2ts", "mkv"];
+
+pub fn is_video(p: &Path) -> bool {
+    VIDEO_EXT.contains(&ext_of(p).as_str())
 }
 
 pub fn is_jpeg(p: &Path) -> bool {

@@ -513,3 +513,115 @@ fn bench_user_folder() {
     let n = items.len() as u32;
     println!("{n} photos (1 thread): EXIF placeholders {q} in {quick:?} | thumbnails cold {:?}/photo, cached {:?}/photo | full view {:?}/photo", thumbs / n, cached / n, fulls / n);
 }
+
+fn jpeg_bytes(w: u32, h: u32, c: [u8; 3]) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(w, h, image::Rgb(c)).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn extra_formats_svg_gif_stereo_zip() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    // SVG
+    std::fs::write(dir.path().join("a.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="rgb(255,0,0)"/></svg>"#).unwrap();
+    let s = decode::full(&dir.path().join("a.svg")).unwrap();
+    assert!(s.size[0] > s.size[1] && s.screen.pixels[10] == egui::Color32::from_rgb(255, 0, 0), "{:?}", s.screen.pixels[10]);
+    // Animated GIF with 3 frames
+    {
+        let f = std::fs::File::create(dir.path().join("anim.gif")).unwrap();
+        let mut enc = image::codecs::gif::GifEncoder::new(f);
+        for c in [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]] {
+            let frame = image::Frame::from_parts(image::RgbaImage::from_pixel(20, 20, image::Rgba(c)), 0, 0, image::Delay::from_numer_denom_ms(100, 1));
+            enc.encode_frame(frame).unwrap();
+        }
+    }
+    let g = decode::full(&dir.path().join("anim.gif")).unwrap();
+    assert_eq!(g.frames.len(), 3);
+    assert_eq!(g.frames[1].0.pixels[0], egui::Color32::from_rgb(0, 255, 0));
+    // JPS: right eye on the left half (red), left eye on the right half (blue)
+    let mut sbs = image::RgbImage::new(200, 100);
+    for (x, _, p) in sbs.enumerate_pixels_mut() {
+        *p = if x < 100 { image::Rgb([250, 0, 0]) } else { image::Rgb([0, 0, 250]) };
+    }
+    sbs.save(dir.path().join("s.jps").with_extension("jpg")).unwrap();
+    std::fs::rename(dir.path().join("s.jpg"), dir.path().join("s.jps")).unwrap();
+    decode::STEREO.store(0, Ordering::Relaxed);
+    let left = decode::full(&dir.path().join("s.jps")).unwrap();
+    assert_eq!(left.size, [100, 100]);
+    assert!(left.screen.pixels[5050].b() > 200, "left eye = right half");
+    decode::STEREO.store(1, Ordering::Relaxed);
+    let ana = decode::full(&dir.path().join("s.jps")).unwrap().screen.pixels[5050];
+    assert!(ana.r() < 40 && ana.b() < 40, "anaglyph: red from the (blue) left eye, cyan from the (red) right eye: {ana:?}");
+    decode::STEREO.store(2, Ordering::Relaxed);
+    assert_eq!(decode::full(&dir.path().join("s.jps")).unwrap().size, [200, 100]);
+    // MPO: first picture + MPF index pointing at the second picture
+    let first = jpeg_bytes(64, 48, [200, 20, 20]);
+    let second = jpeg_bytes(64, 48, [20, 20, 200]);
+    let mut mpf = b"MPF\0".to_vec();
+    let mut t = b"II*\0\x08\0\0\0".to_vec();
+    t.extend_from_slice(&1u16.to_le_bytes());
+    t.extend_from_slice(&0xB002u16.to_le_bytes());
+    t.extend_from_slice(&7u16.to_le_bytes());
+    t.extend_from_slice(&32u32.to_le_bytes());
+    t.extend_from_slice(&26u32.to_le_bytes()); // entries at offset 26
+    t.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(t.len(), 26);
+    let seg_len = 2 + 4 + 26 + 32;
+    let first_len = first.len() + 2 + seg_len;
+    let second_off_from_mpf = first_len - (2 + 2 + 2 + 4); // file offset of second minus MPF header start (SOI+marker+len+"MPF\0")
+    for (attr, size, off) in [(0x20030000u32, first_len as u32, 0u32), (0, second.len() as u32, second_off_from_mpf as u32)] {
+        t.extend_from_slice(&attr.to_le_bytes());
+        t.extend_from_slice(&size.to_le_bytes());
+        t.extend_from_slice(&off.to_le_bytes());
+        t.extend_from_slice(&0u32.to_le_bytes());
+    }
+    mpf.extend_from_slice(&t);
+    let mut mpo = first[..2].to_vec();
+    mpo.extend_from_slice(&[0xFF, 0xE2]);
+    mpo.extend_from_slice(&((mpf.len() + 2) as u16).to_be_bytes());
+    mpo.extend_from_slice(&mpf);
+    mpo.extend_from_slice(&first[2..]);
+    assert_eq!(mpo.len(), first_len);
+    mpo.extend_from_slice(&second);
+    std::fs::write(dir.path().join("x.mpo"), &mpo).unwrap();
+    decode::STEREO.store(2, Ordering::Relaxed);
+    let m = decode::full(&dir.path().join("x.mpo")).unwrap();
+    assert_eq!(m.size, [128, 48], "side by side");
+    assert!(m.screen.pixels[100].b() > 150, "right half is the second picture");
+    decode::STEREO.store(0, Ordering::Relaxed);
+    // ZIP archive
+    let zpath = dir.path().join("pack.cbz");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zpath).unwrap());
+        let o: zip::write::SimpleFileOptions = Default::default();
+        z.start_file("cap1/p01.jpg", o).unwrap();
+        std::io::Write::write_all(&mut z, &jpeg_bytes(30, 30, [9, 9, 9])).unwrap();
+        z.start_file("../evil.jpg", o).unwrap();
+        std::io::Write::write_all(&mut z, &jpeg_bytes(30, 30, [9, 9, 9])).unwrap();
+        z.start_file("readme.txt", o).unwrap();
+        z.finish().unwrap();
+    }
+    let (out, n) = crate::app::extract_archive_for_tests(&zpath).unwrap();
+    assert_eq!(n, 1, "only safe image entries");
+    assert_eq!(catalog::scan(&out).unwrap().items.len(), 1);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn avif_and_jpeg2000_through_imageio() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = dir.path().join("src.png");
+    image::RgbImage::from_pixel(80, 60, image::Rgb([30, 160, 90])).save(&png).unwrap();
+    for (fmt, ext) in [("jp2", "jp2"), ("avif", "avif")] {
+        let out = dir.path().join(format!("x.{ext}"));
+        let ok = std::process::Command::new("sips").args(["-s", "format", fmt]).arg(&png).arg("--out").arg(&out).output().map(|o| o.status.success()).unwrap_or(false);
+        if !ok || !out.exists() {
+            println!("sips cannot write {fmt} here; skipped");
+            continue;
+        }
+        let f = decode::full(&out).unwrap();
+        assert_eq!(f.size, [80, 60], "{fmt}");
+    }
+}

@@ -36,6 +36,8 @@ pub struct FullData {
     pub screen: ColorImage,
     /// Present only when the source is larger than the screen level.
     pub full: Option<ColorImage>,
+    /// Frames of an animated GIF/WebP (image, duration in ms); empty for still images.
+    pub frames: Vec<(ColorImage, u32)>,
     /// Smaller copies of the screen level (halving each time down to ~700 px): a CPU mip chain,
     /// so a photo shown small stays smooth (wgpu textures in egui have no mipmaps).
     pub levels: Vec<ColorImage>,
@@ -203,6 +205,131 @@ fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
         to_srgb_icc(&mut rgb, icc);
     }
     Ok(rgb)
+}
+
+/// Stereo display for MPO / JPS 3D photos: 0 = left eye only, 1 = red/cyan anaglyph, 2 = side by side.
+pub static STEREO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The second picture of an MPO (CIPA DC-007 Multi-Picture Format: index in the first APP2 "MPF").
+fn mpo_second(b: &[u8]) -> Option<&[u8]> {
+    let (segs, _) = crate::jpegmeta::segments(b).ok()?;
+    let s = segs.iter().find(|s| s.marker == 0xE2 && b[s.payload.clone()].starts_with(b"MPF\0"))?;
+    let base = s.payload.start + 4;
+    let t = &b[base..s.payload.end];
+    let le = t.get(..2)? == b"II";
+    let u16_at = |o: usize| -> Option<u16> { let x = [*t.get(o)?, *t.get(o + 1)?]; Some(if le { u16::from_le_bytes(x) } else { u16::from_be_bytes(x) }) };
+    let u32_at = |o: usize| -> Option<u32> { let x = [*t.get(o)?, *t.get(o + 1)?, *t.get(o + 2)?, *t.get(o + 3)?]; Some(if le { u32::from_le_bytes(x) } else { u32::from_be_bytes(x) }) };
+    let ifd = u32_at(4)? as usize;
+    let n = usize::from(u16_at(ifd)?);
+    for i in 0..n.min(64) {
+        let e = ifd + 2 + i * 12;
+        if u16_at(e)? == 0xB002 {
+            let entries = u32_at(e + 8)? as usize;
+            // Entry 2 (16 bytes each): attribute, size, offset (relative to the MPF header).
+            let size = u32_at(entries + 16 + 4)? as usize;
+            let off = u32_at(entries + 16 + 8)? as usize;
+            return b.get(base + off..base + off + size);
+        }
+    }
+    None
+}
+
+fn stereo_compose(left: Rgb, right: Rgb) -> Rgb {
+    match STEREO.load(std::sync::atomic::Ordering::Relaxed) {
+        1 if left.w == right.w && left.h == right.h => {
+            let px = left.px.chunks_exact(3).zip(right.px.chunks_exact(3)).flat_map(|(l, r)| [l[0], r[1], r[2]]).collect();
+            Rgb { w: left.w, h: left.h, px }
+        }
+        2 if left.h == right.h => {
+            let w = left.w + right.w;
+            let mut px = Vec::with_capacity(w * left.h * 3);
+            for y in 0..left.h {
+                px.extend_from_slice(&left.px[y * left.w * 3..(y + 1) * left.w * 3]);
+                px.extend_from_slice(&right.px[y * right.w * 3..(y + 1) * right.w * 3]);
+            }
+            Rgb { w, h: left.h, px }
+        }
+        _ => left,
+    }
+}
+
+fn half(src: &Rgb, right_half: bool) -> Rgb {
+    let hw = src.w / 2;
+    let x0 = if right_half { hw } else { 0 };
+    let mut px = Vec::with_capacity(hw * src.h * 3);
+    for y in 0..src.h {
+        px.extend_from_slice(&src.px[(y * src.w + x0) * 3..(y * src.w + x0 + hw) * 3]);
+    }
+    Rgb { w: hw, h: src.h, px }
+}
+
+/// SVG rendered with resvg on white, at about `long` pixels; system fonts for text.
+fn decode_svg(b: &[u8], long: u32) -> Result<Rgb, String> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    let db = FONTS.get_or_init(|| {
+        let mut d = usvg::fontdb::Database::new();
+        d.load_system_fonts();
+        std::sync::Arc::new(d)
+    });
+    // usvg recognises gzip-compressed SVGZ by itself.
+    let data = b;
+    let opt = usvg::Options { fontdb: db.clone(), ..Default::default() };
+    let tree = usvg::Tree::from_data(data, &opt).map_err(|e| format!("SVG: {e}"))?;
+    let size = tree.size();
+    let s = long as f32 / size.width().max(size.height()).max(1.0);
+    let (w, h) = (((size.width() * s).ceil() as u32).max(1), ((size.height() * s).ceil() as u32).max(1));
+    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("SVG troppo grande")?;
+    pm.fill(tiny_skia::Color::WHITE);
+    resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pm.as_mut());
+    let px = pm.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    Ok(Rgb { w: w as usize, h: h as usize, px })
+}
+
+/// JPEG XL with jxl-oxide (pure Rust, already used for DNG 1.7).
+fn decode_jxl(b: &[u8]) -> Result<Rgb, String> {
+    let img = jxl_oxide::JxlImage::builder().read(std::io::Cursor::new(b)).map_err(|e| format!("JPEG XL: {e}"))?;
+    let render = img.render_frame(0).map_err(|e| format!("JPEG XL: {e}"))?;
+    let mut stream = render.stream_no_alpha();
+    let (w, h, c) = (stream.width() as usize, stream.height() as usize, stream.channels() as usize);
+    let mut buf = vec![0u8; w * h * c];
+    stream.write_to_buffer(&mut buf);
+    let px = if c == 1 { buf.iter().flat_map(|&v| [v, v, v]).collect() } else { buf.chunks_exact(c).flat_map(|p| [p[0], p[1], p[2]]).collect() };
+    Ok(Rgb { w, h, px })
+}
+
+/// Video poster frame from the system thumbnailer (macOS Quick Look; `ffmpegthumbnailer` on Linux
+/// when installed). Nothing is bundled.
+fn video_poster(path: &Path, size: u32) -> Result<Rgb, String> {
+    let dir = std::env::temp_dir().join(format!("lucida-video-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = if cfg!(target_os = "macos") {
+        std::process::Command::new("qlmanage").args(["-t", "-s", &size.to_string(), "-o"]).arg(&dir).arg(path).output().map_err(|e| e.to_string())?;
+        dir.join(format!("{}.png", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+    } else {
+        let png = dir.join("poster.png");
+        std::process::Command::new("ffmpegthumbnailer").arg("-i").arg(path).arg("-o").arg(&png).args(["-s", &size.to_string()]).output().map_err(|_| "nessun generatore di miniature video".to_string())?;
+        png
+    };
+    let img = image::open(&out).map_err(|_| "anteprima video non disponibile".to_string())?.to_rgb8();
+    let _ = std::fs::remove_file(&out);
+    Ok(Rgb { w: img.width() as usize, h: img.height() as usize, px: img.into_raw() })
+}
+
+/// macOS fallback for formats without a Rust decoder here (AVIF, JPEG 2000…): the system's ImageIO
+/// converts through `sips`.
+fn decode_via_sips(path: &Path) -> Result<Rgb, String> {
+    if !cfg!(target_os = "macos") {
+        return Err(format!("formato {} non supportato su questo sistema", catalog::ext_of(path).to_uppercase()));
+    }
+    let out = std::env::temp_dir().join(format!("lucida-sips-{}-{}.png", std::process::id(), xxhash_rust::xxh3::xxh3_64(path.to_string_lossy().as_bytes())));
+    let st = std::process::Command::new("sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().map_err(|e| e.to_string())?;
+    if !st.status.success() {
+        return Err("conversione di sistema non riuscita".into());
+    }
+    let img = image::open(&out).map_err(|e| e.to_string())?.to_rgb8();
+    let _ = std::fs::remove_file(&out);
+    Ok(Rgb { w: img.width() as usize, h: img.height() as usize, px: img.into_raw() })
 }
 
 /// First page of a PDF, rendered on white with hayro (pure Rust, the library PhotoSplice uses to read
@@ -378,6 +505,38 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
+    } else if catalog::is_video(path) {
+        let rgb = video_poster(path, want.clamp(THUMB_PX, 1920))?;
+        let desc = format!("Video (fotogramma {}×{})", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
+    } else if matches!(catalog::ext_of(path).as_str(), "svg" | "svgz") {
+        let rgb = decode_svg(bytes, want.clamp(THUMB_PX, SCREEN_PX))?;
+        let desc = format!("SVG {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
+    } else if catalog::ext_of(path) == "jxl" {
+        let rgb = decode_jxl(bytes).or_else(|_| decode_via_sips(path))?;
+        let desc = format!("JPEG XL {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
+    } else if matches!(catalog::ext_of(path).as_str(), "avif" | "jp2" | "j2k") {
+        let rgb = decode_via_sips(path)?;
+        let desc = format!("{} {}×{} (ImageIO)", catalog::ext_of(path).to_uppercase(), rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
+    } else if catalog::ext_of(path) == "mpo" {
+        let left = decode_jpeg(bytes)?;
+        let o = exif_orientation(bytes).unwrap_or(1);
+        let rgb = match mpo_second(bytes).and_then(|r| decode_jpeg(r).ok()) {
+            Some(right) if want > THUMB_PX => stereo_compose(left, right),
+            _ => left,
+        };
+        let desc = format!("MPO 3D {}×{}", rgb.w, rgb.h);
+        Ok((rgb, o, desc))
+    } else if catalog::ext_of(path) == "jps" {
+        // JPS: side by side, cross-eyed (right eye on the left half).
+        let both = decode_jpeg(bytes)?;
+        let (left, right) = (half(&both, true), half(&both, false));
+        let rgb = if want > THUMB_PX { stereo_compose(left, right) } else { left };
+        let desc = format!("JPS 3D {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
     } else if catalog::ext_of(path) == "pdf" {
         let rgb = decode_pdf(bytes, want.clamp(THUMB_PX, SCREEN_PX))?;
         let desc = format!("PDF pagina 1, {}×{}", rgb.w, rgb.h);
@@ -471,7 +630,40 @@ pub fn full(path: &Path) -> Result<FullData, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let (rgb, orientation, source) = load_source(path, &bytes, u32::MAX)?;
     let exif = exif_summary(&bytes, path);
-    finish_full(rgb, orientation, source, exif)
+    let mut f = finish_full(rgb, orientation, source, exif)?;
+    if matches!(catalog::ext_of(path).as_str(), "gif" | "webp") {
+        f.frames = animation(&bytes, catalog::ext_of(path) == "gif");
+        if !f.frames.is_empty() {
+            f.source = format!("{} · animazione di {} fotogrammi", f.source, f.frames.len());
+        }
+    }
+    Ok(f)
+}
+
+/// Frames of an animated GIF or WebP, scaled to the screen level (at most 300 frames).
+fn animation(bytes: &[u8], gif: bool) -> Vec<(ColorImage, u32)> {
+    use image::AnimationDecoder;
+    let frames = if gif {
+        image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok().map(|d| d.into_frames())
+    } else {
+        image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok().filter(|d| d.has_animation()).map(|d| d.into_frames())
+    };
+    let Some(frames) = frames else { return Vec::new() };
+    let mut out = Vec::new();
+    for f in frames.take(300).flatten() {
+        let (num, den) = f.delay().numer_denom_ms();
+        let ms = if den == 0 { 100 } else { (num / den).max(20) };
+        let buf = f.into_buffer();
+        let (w, h) = (buf.width() as usize, buf.height() as usize);
+        let px: Vec<u8> = buf.as_raw().chunks_exact(4).flat_map(|p| {
+            let a = u32::from(p[3]);
+            [0, 1, 2].map(|c| ((u32::from(p[c]) * a + 128 * (255 - a)) / 255) as u8)
+        }).collect();
+        let mut rgb = fit(Rgb { w, h, px }, SCREEN_PX);
+        to_display(&mut rgb);
+        out.push((to_color(&rgb), ms));
+    }
+    if out.len() < 2 { Vec::new() } else { out }
 }
 
 fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, String)>) -> Result<FullData, String> {
@@ -500,7 +692,7 @@ fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, Str
         cur /= 2;
     }
     let screen = to_color(&screen_rgb);
-    Ok(FullData { screen, full, levels, orientation, size, source, exif, histogram, clipping, peaking })
+    Ok(FullData { screen, full, frames: Vec::new(), levels, orientation, size, source, exif, histogram, clipping, peaking })
 }
 
 /// The handful of EXIF fields a photographer looks at while culling.
