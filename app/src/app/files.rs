@@ -264,6 +264,7 @@ impl App {
             }
         });
         ui.menu_button("Vista", |ui| {
+            ui.checkbox(&mut self.prefs.monitor_color, "Colori del monitor (profilo ICC)").on_hover_text("Converte le foto nel profilo dello schermo su cui si trova la finestra");
             if ui.checkbox(&mut self.prefs.light_theme, "Tema chiaro").changed() {
                 theme::apply_theme(ui.ctx(), self.prefs.light_theme);
             }

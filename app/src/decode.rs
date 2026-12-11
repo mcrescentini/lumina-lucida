@@ -159,6 +159,30 @@ fn decode_other(b: &[u8]) -> Result<Rgb, String> {
     }
 }
 
+/// sRGB → monitor transform, set when the display profile is known and is not sRGB.
+static DISPLAY: std::sync::RwLock<Option<std::sync::Arc<lucida_cms::Transform>>> = std::sync::RwLock::new(None);
+
+/// Sets the monitor profile (`None` = assume sRGB). Returns whether the transform changed.
+pub fn set_display_profile(icc: Option<&[u8]>) -> bool {
+    let t = icc.and_then(|b| lucida_cms::Profile::parse(b).ok()).filter(|p| p.color_space == lucida_cms::ColorSpace::Rgb && !p.same_colors(lucida_cms::builtin::srgb())).and_then(|p| {
+        lucida_cms::Transform::new(lucida_cms::builtin::srgb(), &p, lucida_cms::Intent::Perceptual, true).ok()
+    });
+    let Ok(mut g) = DISPLAY.write() else { return false };
+    let changed = g.is_some() != t.is_some() || t.is_some();
+    *g = t.map(std::sync::Arc::new);
+    changed
+}
+
+/// Converts sRGB pixels to the monitor's colours (no-op on an sRGB or unknown display).
+pub fn to_display(rgb: &mut Rgb) {
+    let t = DISPLAY.read().ok().and_then(|g| g.clone());
+    if let Some(t) = t {
+        let mut out = vec![0u8; rgb.px.len()];
+        t.convert_u8(&rgb.px, 3, &mut out, 3, false);
+        rgb.px = out;
+    }
+}
+
 /// Converts pixels from `src` to sRGB (the display assumption until the monitor profile is read).
 fn convert_to_srgb(rgb: &mut Rgb, src: &lucida_cms::Profile) {
     if src.color_space != lucida_cms::ColorSpace::Rgb || src.same_colors(lucida_cms::builtin::srgb()) {
@@ -333,10 +357,14 @@ fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, Str
     let clipping = clipping_overlay(&small);
     let peaking = peaking_overlay(&small);
     let (screen, full) = if long > SCREEN_PX {
-        let full_rgb = fit(rgb, MAX_TEXTURE_PX);
-        let screen_rgb = fit(Rgb { w: full_rgb.w, h: full_rgb.h, px: full_rgb.px.clone() }, SCREEN_PX);
+        let mut full_rgb = fit(rgb, MAX_TEXTURE_PX);
+        let mut screen_rgb = fit(Rgb { w: full_rgb.w, h: full_rgb.h, px: full_rgb.px.clone() }, SCREEN_PX);
+        to_display(&mut full_rgb);
+        to_display(&mut screen_rgb);
         (to_color(&screen_rgb), Some(to_color(&full_rgb)))
     } else {
+        let mut rgb = rgb;
+        to_display(&mut rgb);
         (to_color(&rgb), None)
     };
     Ok(FullData { screen, full, orientation, size, source, exif, histogram, clipping, peaking })

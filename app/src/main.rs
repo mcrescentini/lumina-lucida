@@ -5,6 +5,7 @@ mod cache;
 mod catalog;
 mod codes;
 mod decode;
+mod display;
 mod index;
 mod fileops;
 mod geo;

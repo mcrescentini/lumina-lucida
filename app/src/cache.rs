@@ -34,7 +34,8 @@ pub fn get(dir: &Path, path: &Path) -> Option<ThumbData> {
         return None;
     }
     let orientation = bytes[4];
-    let rgb = decode::decode_jpeg(&bytes[5..]).ok()?;
+    let mut rgb = decode::decode_jpeg(&bytes[5..]).ok()?;
+    decode::to_display(&mut rgb);
     Some(ThumbData { image: egui::ColorImage::from_rgb([rgb.w, rgb.h], &rgb.px), orientation })
 }
 
@@ -62,10 +63,12 @@ pub fn thumb(dir: Option<&Path>, path: &Path) -> Result<ThumbData, String> {
     {
         return Ok(t);
     }
-    let (rgb, orientation) = decode::thumb_rgb(path)?;
+    let (mut rgb, orientation) = decode::thumb_rgb(path)?;
+    // The cache keeps sRGB; the monitor conversion happens on the way to the screen.
     if let Some(d) = dir {
         put(d, path, &rgb, orientation);
     }
+    decode::to_display(&mut rgb);
     Ok(ThumbData { image: egui::ColorImage::from_rgb([rgb.w, rgb.h], &rgb.px), orientation })
 }
 

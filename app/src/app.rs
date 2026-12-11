@@ -56,6 +56,8 @@ struct Prefs {
     saved_searches: Vec<crate::index::SavedSearch>,
     export: crate::output::ExportOptions,
     light_theme: bool,
+    /// Convert photos to the monitor profile (on by default).
+    monitor_color: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +127,7 @@ impl Default for Prefs {
             saved_searches: Vec::new(),
             export: crate::output::ExportOptions::default(),
             light_theme: false,
+            monitor_color: true,
         }
     }
 }
@@ -204,6 +207,9 @@ pub struct App {
     remote_rx: Option<crossbeam_channel::Receiver<crate::remote::Request>>,
     script_selecting: bool,
     about_open: bool,
+    displays: Vec<crate::display::Display>,
+    display_rx: Option<std::sync::mpsc::Receiver<crate::display::Detection>>,
+    display_now: Option<(u32, u64)>,
     thumbs: HashMap<usize, Thumb>,
     thumb_req: HashSet<usize>,
     fulls: HashMap<usize, Full>,
@@ -273,6 +279,9 @@ impl App {
             remote_rx: crate::remote::serve(cc.egui_ctx.clone()),
             script_selecting: false,
             about_open: false,
+            displays: Vec::new(),
+            display_rx: crate::display::detect_async(),
+            display_now: None,
             thumbs: HashMap::new(),
             thumb_req: HashSet::new(),
             fulls: HashMap::new(),
@@ -1426,6 +1435,31 @@ impl App {
 }
 
 impl App {
+    /// Picks the profile of the display the window is on and re-renders when it changes.
+    fn sync_display(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.display_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            match r {
+                Ok(d) => self.displays = d,
+                Err(e) => log::warn!("profili monitor: {e}"),
+            }
+            self.display_rx = None;
+        }
+        let rect = ctx.input(|i| i.viewport().outer_rect).map(|r| [f64::from(r.min.x), f64::from(r.min.y), f64::from(r.width()), f64::from(r.height())]);
+        let chosen = rect.and_then(|r| crate::display::display_for(&self.displays, r)).filter(|_| self.prefs.monitor_color);
+        let key = chosen.map(|d| (d.id, d.icc.as_ref().map_or(0, |b| xxhash_rust::xxh3::xxh3_64(b))));
+        if key != self.display_now {
+            self.display_now = key;
+            crate::decode::set_display_profile(chosen.and_then(|d| d.icc.as_deref().map(|v| v.as_slice())));
+            // Everything on screen was converted for the previous display.
+            self.thumbs.clear();
+            self.thumb_req.clear();
+            self.fulls.clear();
+            self.full_req.clear();
+        }
+    }
+
     fn about_window(&mut self, ctx: &egui::Context) {
         if !self.about_open {
             return;
@@ -1441,6 +1475,11 @@ impl App {
             ui.label("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.");
             ui.label("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.");
             ui.add_space(6.0);
+            if let Some(d) = self.display_now.and_then(|(id, _)| self.displays.iter().find(|d| d.id == id)) {
+                ui.label(egui::RichText::new(format!("Schermo: {} · profilo {}", d.name, d.profile_name.as_deref().unwrap_or("sconosciuto"))).small().color(theme::TEXT_DIM()));
+            } else {
+                ui.label(egui::RichText::new("Schermo: profilo sRGB (gestione colore del monitor non attiva)").small().color(theme::TEXT_DIM()));
+            }
             let mode = if crate::paths::is_portable() { "portabile" } else { "standard" };
             ui.label(egui::RichText::new(format!("Modalità {mode} · impostazioni in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
         });
@@ -1476,6 +1515,7 @@ impl eframe::App for App {
         self.scripts_window(&ctx);
         self.hot_folder_tick(&ctx);
         self.about_window(&ctx);
+        self.sync_display(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);
         let bar = |fill: Color32| Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 6));
