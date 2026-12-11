@@ -192,7 +192,7 @@ pub fn write_with(path: &Path, apply: &dyn Fn(String) -> Result<String, String>)
         let new = match old.as_deref().and_then(|s| meta::find_xmp(s.as_bytes()).map(|x| (s, x))) {
             Some((whole, x)) => {
                 // Keep everything around the x:xmpmeta element (packet wrapper, padding).
-                let start = whole.find(x).ok_or("XMP non trovato")?;
+                let start = whole.find(x).ok_or(tx!("XMP non trovato", "XMP not found"))?;
                 let edited = apply(x.to_string())?;
                 format!("{}{}{}", &whole[..start], edited, &whole[start + x.len()..])
             }
@@ -209,13 +209,13 @@ pub fn write_with(path: &Path, apply: &dyn Fn(String) -> Result<String, String>)
         let out = crate::iim::replace_in_jpeg(&out, iim.as_deref())?;
         atomic_write(path, &out)
     } else {
-        Err(format!("scrittura in {} non ancora supportata", ext.to_uppercase()))
+        Err(tf!("scrittura in {} non ancora supportata", "writing to {} is not supported yet", ext.to_uppercase()))
     }
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let name = path.file_name().ok_or("percorso senza nome")?.to_string_lossy().into_owned();
+    let name = path.file_name().ok_or(tx!("percorso senza nome", "path without a name"))?.to_string_lossy().into_owned();
     let tmp = path.with_file_name(format!(".{name}.lucida-tmp"));
     let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
     let res = (|| {

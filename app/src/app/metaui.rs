@@ -81,7 +81,7 @@ impl MetaUi {
     fn save_templates(&self) -> Result<(), String> {
         match self.templates_path() {
             Some(p) => iptc::save_templates(&p, &self.templates),
-            None => Err("cartella di configurazione non disponibile".into()),
+            None => Err(tx!("cartella di configurazione non disponibile", "configuration folder not available").into()),
         }
     }
 

@@ -99,7 +99,7 @@ pub struct TrackPoint {
 
 /// Track points of a GPX file, sorted by time.
 pub fn parse_gpx(text: &str) -> Result<Vec<TrackPoint>, String> {
-    let doc = roxmltree::Document::parse(text).map_err(|e| format!("GPX non valido: {e}"))?;
+    let doc = roxmltree::Document::parse(text).map_err(|e| tf!("GPX non valido: {e}", "invalid GPX: {e}"))?;
     let mut pts = Vec::new();
     for n in doc.descendants().filter(|n| n.is_element() && matches!(n.tag_name().name(), "trkpt" | "rtept" | "wpt")) {
         let (Some(lat), Some(lon)) = (n.attribute("lat").and_then(|v| v.parse().ok()), n.attribute("lon").and_then(|v| v.parse().ok())) else { continue };
@@ -180,7 +180,7 @@ pub fn fetch(url: &str, dest: &Path) -> Result<(), String> {
         .arg(&tmp)
         .arg(url)
         .output()
-        .map_err(|e| format!("curl non disponibile: {e}"))?;
+        .map_err(|e| tf!("curl non disponibile: {e}", "curl not available: {e}"))?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp);
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -190,7 +190,7 @@ pub fn fetch(url: &str, dest: &Path) -> Result<(), String> {
 
 /// OpenStreetMap tile, from the disk cache or downloaded.
 pub fn tile(z: u32, x: u32, y: u32) -> Result<PathBuf, String> {
-    let dir = tile_cache_dir().ok_or("cache non disponibile")?;
+    let dir = tile_cache_dir().ok_or(tx!("cache non disponibile", "cache not available"))?;
     let p = dir.join(format!("{z}/{x}/{y}.png"));
     if !p.exists() {
         fetch(&format!("https://tile.openstreetmap.org/{z}/{x}/{y}.png"), &p)?;
@@ -213,7 +213,7 @@ pub fn reverse(lat: f64, lon: f64) -> Result<Place, String> {
         .args(["-sSf", "--max-time", "20", "-A", USER_AGENT, "-H", "Accept-Language: it,en"])
         .arg(format!("https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat={lat:.6}&lon={lon:.6}&zoom=16&addressdetails=1"))
         .output()
-        .map_err(|e| format!("curl non disponibile: {e}"))?;
+        .map_err(|e| tf!("curl non disponibile: {e}", "curl not available: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }

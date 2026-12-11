@@ -192,7 +192,7 @@ fn worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context, c
         let done = match result {
             Ok(Ok(d)) => d,
             Ok(Err(err)) => Done::Failed { epoch, idx, kind, err },
-            Err(_) => Done::Failed { epoch, idx, kind, err: "errore interno del decoder".into() },
+            Err(_) => Done::Failed { epoch, idx, kind, err: tx!("errore interno del decoder", "internal decoder error").into() },
         };
         if tx.send(done).is_err() {
             return;

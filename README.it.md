@@ -151,4 +151,14 @@ Sony e Fujifilm). Cosa manca e cosa è stato verificato è descritto in
 
 ## Licenza
 
-A scelta [MIT](LICENSE-MIT) o [Apache-2.0](LICENSE-APACHE).
+Realizzata da [Rootlabs](https://rootlabs.it/). Copyright © 2026 Rootlabs.
+
+Lucida è software libero: puoi ridistribuirlo e modificarlo secondo i termini della
+[GNU General Public License](LICENSE), versione 3 o (a tua scelta) successiva. È fornito senza alcuna
+garanzia.
+
+Le librerie in `crates/` (decoder RAW, gestione colore, codec, lettore PSD, decoder HEIC) mantengono la
+licenza originale, MIT OR Apache-2.0, e si possono riusare a quelle condizioni.
+
+Il nome e il logo Rootlabs sono marchi di Rootlabs: come consentito dalla sezione 7(e) della GPL, la
+licenza non dà diritti sul loro uso (le versioni derivate non possono presentarsi come realizzate da Rootlabs).

@@ -5,10 +5,12 @@ platform: linux
 version: "${VERSION}"
 section: graphics
 priority: optional
-maintainer: "Lucida"
+maintainer: "Rootlabs"
+vendor: "Rootlabs"
+homepage: "https://rootlabs.it/"
 description: |
   Fast photo viewer, culler and metadata tagger for JPEG and RAW, written in Rust.
-license: MIT OR Apache-2.0
+license: GPL-3.0-or-later
 contents:
   - src: target/release/lucida
     dst: /usr/bin/lucida

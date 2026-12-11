@@ -26,7 +26,7 @@ Compress-Archive -Force -Path $portable -DestinationPath "$dist\Lucida-$version-
 if (Get-Command wix -ErrorAction SilentlyContinue) {
     # Plain-text licence for the wizard page.
     $rtf = "$env:TEMP\lucida-license.rtf"
-    "{\rtf1\ansi Lucida is licensed MIT OR Apache-2.0. See THIRD-PARTY-NOTICES.md for the libraries it contains.}" | Set-Content $rtf
+    "{\rtf1\ansi Lucida is free software licensed under the GNU General Public License, version 3 or later (see LICENSE); it comes with no warranty. See THIRD-PARTY-NOTICES.md for the libraries it contains.}" | Set-Content $rtf
     wix build packaging\windows\lucida.wxs -arch x64 -ext WixToolset.UI.wixext `
         -d Version=$version -d BinDir=$bin -d IconPath=assets\lucida.ico -d LicenseRtf=$rtf `
         -o "$dist\Lucida-$version-windows-x64.msi"

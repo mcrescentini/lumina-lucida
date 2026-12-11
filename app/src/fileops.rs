@@ -40,13 +40,13 @@ fn hash_file(p: &Path) -> io::Result<u64> {
 
 /// Copies to a temporary name, checks size and hash, then renames into place.
 pub fn copy_verified(src: &Path, dst: &Path) -> io::Result<()> {
-    let name = dst.file_name().ok_or_else(|| io::Error::other("percorso senza nome"))?.to_string_lossy().into_owned();
+    let name = dst.file_name().ok_or_else(|| io::Error::other(tx!("percorso senza nome", "path without a name")))?.to_string_lossy().into_owned();
     let tmp = dst.with_file_name(format!(".{name}.lucida-tmp"));
     let res = (|| {
         std::fs::copy(src, &tmp)?;
         std::fs::File::open(&tmp)?.sync_all()?;
         if std::fs::metadata(src)?.len() != std::fs::metadata(&tmp)?.len() || hash_file(src)? != hash_file(&tmp)? {
-            return Err(io::Error::other("verifica della copia fallita"));
+            return Err(io::Error::other(tx!("verifica della copia fallita", "copy verification failed")));
         }
         // Keep the original modification time: photographers sort by it.
         if let Ok(m) = std::fs::metadata(src).and_then(|m| m.modified()) {

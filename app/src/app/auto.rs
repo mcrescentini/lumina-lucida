@@ -172,8 +172,8 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             "window.size" => {
-                let (w, h) = arg.split_once('x').ok_or("usa LARGHEZZAxALTEZZA")?;
-                let size = egui::vec2(w.trim().parse().map_err(|_| "larghezza")?, h.trim().parse().map_err(|_| "altezza")?);
+                let (w, h) = arg.split_once('x').ok_or(tx!("usa LARGHEZZAxALTEZZA", "use WIDTHxHEIGHT"))?;
+                let size = egui::vec2(w.trim().parse().map_err(|_| tx!("larghezza", "width"))?, h.trim().parse().map_err(|_| tx!("altezza", "height"))?);
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
             t if t.starts_with("tab.") && super::layout::Pane::from_id(&t[4..]).is_some() => {
@@ -282,7 +282,7 @@ impl App {
             }
             "transfer" => {
                 // "transfer copy|move <folder>": the right-click destinations.
-                let (how, dest) = arg.split_once(' ').ok_or("transfer copy|move <cartella>")?;
+                let (how, dest) = arg.split_once(' ').ok_or(tx!("transfer copy|move <cartella>", "transfer copy|move <folder>"))?;
                 self.transfer_targets(std::path::Path::new(dest), how == "copy");
             }
             "open.with" => self.open_with(None),
@@ -402,6 +402,7 @@ impl App {
                 self.renameui.open = false;
                 self.output.open = None;
                 self.settings_open = false;
+                self.about_open = false;
             }
             "export.preset" => {
                 let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;

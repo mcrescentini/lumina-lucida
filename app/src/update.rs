@@ -30,11 +30,11 @@ pub fn check(url: &str) -> Result<Option<Release>, String> {
         .args(["-sSfL", "--max-time", "15", "-A", concat!("Lucida/", env!("CARGO_PKG_VERSION"))])
         .arg(url)
         .output()
-        .map_err(|e| format!("curl non disponibile: {e}"))?;
+        .map_err(|e| tf!("curl non disponibile: {e}", "curl not available: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
-    let r: Release = serde_json::from_slice(&out.stdout).map_err(|e| format!("risposta non valida: {e}"))?;
+    let r: Release = serde_json::from_slice(&out.stdout).map_err(|e| tf!("risposta non valida: {e}", "invalid response: {e}"))?;
     Ok(newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r))
 }
 

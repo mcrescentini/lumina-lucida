@@ -888,7 +888,7 @@ fn layout_screenshots() {
         std::env::set_var("LUCIDA_NO_REMOTE", "1");
     }
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 940.0)).with_pixels_per_point(1.0).wgpu().build_eframe(|cc| crate::app::App::new(cc, Some(demo.clone())));
-    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"]), ("rename", &["workspace 0", "select.all", "rename"]), ("export", &["workspace 0", "select.all", "export.preset 0"])];
+    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"]), ("rename", &["workspace 0", "select.all", "rename"]), ("export", &["workspace 0", "select.all", "export.preset 0"]), ("about", &["dialogs.close", "about"])];
     for (name, acts) in shots {
         for a in *acts {
             h.state_mut().act(a);

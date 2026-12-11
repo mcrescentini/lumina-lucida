@@ -79,10 +79,16 @@ fn main() -> eframe::Result {
 
 /// Headless commands. Returns an exit code when the arguments were a command.
 fn cli(args: &[String]) -> Option<i32> {
+    // Messages in the system language (LUCIDA_LANG=it|en overrides), as in the app.
+    crate::i18n::set_english(match std::env::var("LUCIDA_LANG").as_deref() {
+        Ok("en") => true,
+        Ok("it") => false,
+        _ => !crate::i18n::system_is_italian(),
+    });
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["cache", "maintain", path] => {
             let Some(dir) = cache::default_dir() else {
-                eprintln!("cartella cache non disponibile");
+                eprintln!("{}", tx!("cartella cache non disponibile", "cache folder not available"));
                 return Some(1);
             };
             let n = cache::maintain(&dir, std::path::Path::new(path), |n, p| {
@@ -90,7 +96,7 @@ fn cli(args: &[String]) -> Option<i32> {
                     println!("{n}  {}", p.display());
                 }
             });
-            println!("Miniature create: {n}");
+            println!("{}", tf!("Miniature create: {n}", "Thumbnails created: {n}"));
             Some(0)
         }
         ["cache", "clear"] => {
@@ -99,7 +105,7 @@ fn cli(args: &[String]) -> Option<i32> {
         }
         ["index", path] => {
             let Some(idx) = index::Index::default_path().and_then(|p| index::Index::open(&p).ok()) else {
-                eprintln!("indice non disponibile (forse Lucida è aperto)");
+                eprintln!("{}", tx!("indice non disponibile (forse Lucida è aperto)", "index not available (is Lucida running?)"));
                 return Some(1);
             };
             let n = idx.index_tree(std::path::Path::new(path), |n| {
@@ -107,7 +113,7 @@ fn cli(args: &[String]) -> Option<i32> {
                     println!("{n}");
                 }
             });
-            println!("Foto indicizzate: {n}");
+            println!("{}", tf!("Foto indicizzate: {n}", "Photos indexed: {n}"));
             Some(0)
         }
         ["--remote", rest @ ..] if !rest.is_empty() => match remote::send(&[rest.join(" ")]) {
@@ -118,7 +124,7 @@ fn cli(args: &[String]) -> Option<i32> {
                 Some(0)
             }
             None => {
-                eprintln!("Lucida non è in esecuzione");
+                eprintln!("{}", tx!("Lucida non è in esecuzione", "Lucida is not running"));
                 Some(1)
             }
         },
@@ -140,7 +146,7 @@ fn cli(args: &[String]) -> Option<i32> {
             Some(0)
         }
         ["--help"] | ["-h"] => {
-            println!("lucida [--new] [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…\nlucida completions bash|zsh");
+            println!("{}", tx!("lucida [--new] [CARTELLA|FILE]\nlucida --remote <azione> [argomenti]   (es. --remote rating.set 3, --remote list)\nlucida cache maintain <cartella>\nlucida cache clear\nlucida index <cartella>\nlucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…\nlucida completions bash|zsh", "lucida [--new] [FOLDER|FILE]\nlucida --remote <action> [arguments]   (e.g. --remote rating.set 3, --remote list)\nlucida cache maintain <folder>\nlucida cache clear\nlucida index <folder>\nlucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out FOLDER] FILE|FOLDER…\nlucida completions bash|zsh"));
             Some(0)
         }
         ["--new", ..] => None,

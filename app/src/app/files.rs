@@ -523,8 +523,8 @@ impl App {
 
 /// Extracts the images of a ZIP archive into the cache (once per archive version).
 pub fn extract_archive(path: &Path) -> Result<(PathBuf, usize), String> {
-    let key = crate::cache::key(path).ok_or("archivio non leggibile")?;
-    let dir = crate::paths::cache_dir().ok_or("cache non disponibile")?.join("archives").join(key);
+    let key = crate::cache::key(path).ok_or(tx!("archivio non leggibile", "archive not readable"))?;
+    let dir = crate::paths::cache_dir().ok_or(tx!("cache non disponibile", "cache not available"))?.join("archives").join(key);
     let done = dir.join(".complete");
     if done.exists() {
         let n = std::fs::read_dir(&dir).map(|r| r.count().saturating_sub(1)).unwrap_or(0);

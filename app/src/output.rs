@@ -260,19 +260,19 @@ impl ExportOptions {
 /// files are converted whatever they are; for folders, the HEIC/HEIF files they contain.
 /// Copies go next to the originals (or into `--out`); names already taken get "_1", "_2"…
 pub fn convert_cli(args: &[String]) -> Result<String, String> {
-    let usage = "lucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…";
+    let usage = tx!("lucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out CARTELLA] FILE|CARTELLA…", "lucida convert --to jpg|png|tif [--quality 0-12] [--long-side PX] [--out FOLDER] FILE|FOLDER…");
     let mut o = builtin_presets().remove(0).opts;
     let mut paths = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let mut val = || it.next().cloned().ok_or_else(|| format!("{a}: valore mancante\n{usage}"));
+        let mut val = || it.next().cloned().ok_or_else(|| tf!("{a}: valore mancante\n{usage}", "{a}: missing value\n{usage}"));
         match a.as_str() {
             "--to" => {
                 o.format = match val()?.to_ascii_lowercase().as_str() {
                     "jpg" | "jpeg" => Format::Jpeg,
                     "png" => Format::Png,
                     "tif" | "tiff" => Format::Tiff,
-                    other => return Err(format!("formato sconosciuto: {other}\n{usage}")),
+                    other => return Err(tf!("formato sconosciuto: {other}\n{usage}", "unknown format: {other}\n{usage}")),
                 }
             }
             "--quality" => o.quality = quality_from_12(val()?.parse().map_err(|_| usage.to_string())?),
@@ -291,11 +291,11 @@ pub fn convert_cli(args: &[String]) -> Result<String, String> {
         } else if p.is_file() {
             files.push(p.clone());
         } else {
-            return Err(format!("{}: non trovato", p.display()));
+            return Err(tf!("{}: non trovato", "{}: not found", p.display()));
         }
     }
     if files.is_empty() {
-        return Err(format!("nessun file da convertire\n{usage}"));
+        return Err(tf!("nessun file da convertire\n{usage}", "nothing to convert\n{usage}"));
     }
     // One item per file (a HEIC and a JPEG with the same name are separate photos here).
     let items: Vec<Item> = files.into_iter().flat_map(|f| catalog::group([f])).collect();
@@ -325,9 +325,9 @@ pub fn convert_cli(args: &[String]) -> Result<String, String> {
     });
     let (n, errors) = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     if errors.is_empty() {
-        Ok(format!("Convertiti: {n}"))
+        Ok(tf!("Convertiti: {n}", "Converted: {n}"))
     } else {
-        Err(format!("Convertiti: {n}, errori: {}\n{}", errors.len(), errors.join("\n")))
+        Err(tf!("Convertiti: {n}, errori: {}\n{}", "Converted: {n}, errors: {}\n{}", errors.len(), errors.join("\n")))
     }
 }
 
@@ -559,7 +559,7 @@ pub fn export_one(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> Re
             buf
         }
         Format::Png | Format::Tiff => {
-            let im = image::RgbImage::from_raw(img.w as u32, img.h as u32, img.px).ok_or("immagine non valida")?;
+            let im = image::RgbImage::from_raw(img.w as u32, img.h as u32, img.px).ok_or(tx!("immagine non valida", "invalid image"))?;
             let mut cur = std::io::Cursor::new(Vec::new());
             let f = if o.format == Format::Png { image::ImageFormat::Png } else { image::ImageFormat::Tiff };
             im.write_to(&mut cur, f).map_err(|e| e.to_string())?;

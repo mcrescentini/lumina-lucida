@@ -192,7 +192,7 @@ pub fn replace_in_jpeg(b: &[u8], iim: Option<&[u8]>) -> Result<Vec<u8>, String> 
     }
     let payload = write_irb(&res);
     if payload.len() > 65533 {
-        return Err("IPTC-IIM troppo grande per un segmento JPEG".into());
+        return Err(tx!("IPTC-IIM troppo grande per un segmento JPEG", "IPTC-IIM too large for a JPEG segment").into());
     }
     let mut seg = vec![0xFF, 0xED];
     seg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
@@ -217,7 +217,7 @@ pub fn replace_in_jpeg(b: &[u8], iim: Option<&[u8]>) -> Result<Vec<u8>, String> 
     let new_sos = out.len();
     out.extend_from_slice(&b[sos..]);
     if out[new_sos..] != b[sos..] {
-        return Err("verifica IIM fallita".into());
+        return Err(tx!("verifica IIM fallita", "IIM verification failed").into());
     }
     Ok(out)
 }

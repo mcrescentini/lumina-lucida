@@ -28,6 +28,7 @@ pub mod layout;
 mod views;
 mod renameui;
 mod exportui;
+mod about;
 mod filter;
 pub mod menu;
 mod settings;
@@ -1588,49 +1589,6 @@ impl App {
             self.thumb_req.clear();
             self.fulls.clear();
             self.full_req.clear();
-        }
-    }
-
-    fn about_window(&mut self, ctx: &egui::Context) {
-        if !self.about_open {
-            return;
-        }
-        let mut open = true;
-        egui::Window::new(tx!("Informazioni su Lucida", "About Lucida")).open(&mut open).collapsible(false).default_width(440.0).show(ctx, |ui| {
-            ui.heading(format!("Lucida {}", env!("CARGO_PKG_VERSION")));
-            ui.label(tx!("Visualizzatore, selezione e metadati per JPEG e RAW. Interamente in Rust.", "Viewer, culling and metadata for JPEG and RAW. Entirely in Rust."));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(tx!("Licenza: MIT OR Apache-2.0", "Licence: MIT OR Apache-2.0")).strong());
-            ui.label(tx!("Contiene codice di PhotoSplice (decoder RAW, gestione colore, codec) — MIT OR Apache-2.0.", "Contains code from PhotoSplice (RAW decoder, colour management, codecs) — MIT OR Apache-2.0."));
-            ui.label(tx!("Funzioni ispirate a Geeqie (GPL-2.0; nessun codice copiato), Photo Mechanic e Adobe Bridge.", "Features inspired by Geeqie (GPL-2.0; no code copied), Photo Mechanic and Adobe Bridge."));
-            ui.label(tx!("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.", "Maps © OpenStreetMap contributors (ODbL). Geocoding: Nominatim."));
-            ui.label(tx!("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.", "Full list of libraries: THIRD-PARTY-NOTICES.md."));
-            ui.add_space(6.0);
-            if let Some(d) = self.display_now.and_then(|(id, _)| self.displays.iter().find(|d| d.id == id)) {
-                ui.label(egui::RichText::new(tf!("Schermo: {} · profilo {}", "Display: {} · profile {}", d.name, d.profile_name.as_deref().unwrap_or("sconosciuto"))).small().color(theme::TEXT_DIM()));
-            } else {
-                ui.label(egui::RichText::new(tx!("Schermo: profilo sRGB (gestione colore del monitor non attiva)", "Display: sRGB profile (monitor colour management off)")).small().color(theme::TEXT_DIM()));
-            }
-            ui.separator();
-            ui.checkbox(&mut self.prefs.check_updates, tx!("Controlla gli aggiornamenti all'avvio", "Check for updates at startup"));
-            ui.horizontal(|ui| {
-                ui.label(tx!("Indirizzo", "Address"));
-                ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text("https://…/latest.json").desired_width(260.0));
-                if ui.add_enabled(!self.prefs.update_url.trim().is_empty() && self.update_rx.is_none(), egui::Button::new(tx!("Controlla ora", "Check now"))).clicked() {
-                    self.start_update_check();
-                }
-            });
-            if let Some(r) = &self.update_found {
-                ui.label(egui::RichText::new(tf!("Nuova versione {}: {}", "New version {}: {}", r.version, r.notes)).color(theme::ACCENT()));
-                if ui.button(tx!("Scarica", "Download")).clicked() {
-                    let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" }).arg(&r.url).spawn();
-                }
-            }
-            let mode = if crate::paths::is_portable() { "portabile" } else { "standard" };
-            ui.label(egui::RichText::new(tf!("Modalità {mode} · impostazioni in {}", "{mode} mode · settings in {}", crate::paths::config_dir().map(|d| d.display().to_string()).unwrap_or_default())).small().color(theme::TEXT_DIM()));
-        });
-        if !open {
-            self.about_open = false;
         }
     }
 }

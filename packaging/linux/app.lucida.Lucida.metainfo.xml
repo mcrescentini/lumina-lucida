@@ -2,9 +2,13 @@
 <component type="desktop-application">
   <id>app.lucida.Lucida</id>
   <name>Lucida</name>
+  <developer id="it.rootlabs">
+    <name>Rootlabs</name>
+  </developer>
+  <url type="homepage">https://rootlabs.it/</url>
   <summary>Fast photo viewer, culler and metadata tagger</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>MIT OR Apache-2.0</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <description>
     <p>Browse folders of JPEG and RAW photos instantly using the previews cameras embed, rate and
     label them, write IPTC captions and keywords, import from memory cards, find duplicates and

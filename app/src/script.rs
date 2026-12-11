@@ -60,7 +60,7 @@ pub fn run(source: &str, photos: Vec<Photo>, current: Option<usize>, selection: 
     });
     engine.run(source).map_err(|e| e.to_string())?;
     drop(engine);
-    let mut g = out.lock().map_err(|_| "script interrotto".to_string())?;
+    let mut g = out.lock().map_err(|_| tx!("script interrotto", "script stopped").to_string())?;
     Ok(std::mem::take(&mut *g))
 }
 

@@ -18,14 +18,14 @@ pub struct Segment {
 /// Header segments up to (not including) the start of scan, and the offset of the SOS marker.
 pub fn segments(b: &[u8]) -> Result<(Vec<Segment>, usize), String> {
     if b.get(0..2) != Some(&[0xFF, 0xD8]) {
-        return Err("non è un JPEG".into());
+        return Err(tx!("non è un JPEG", "not a JPEG").into());
     }
     let mut pos = 2usize;
     let mut out = Vec::new();
     loop {
         let start = pos;
         if *b.get(pos).ok_or("JPEG troncato")? != 0xFF {
-            return Err(format!("marker atteso a {pos}"));
+            return Err(tf!("marker atteso a {pos}", "marker expected at {pos}"));
         }
         while b.get(pos) == Some(&0xFF) {
             pos += 1;
@@ -39,11 +39,11 @@ pub fn segments(b: &[u8]) -> Result<(Vec<Segment>, usize), String> {
             continue;
         }
         if marker == 0xD9 {
-            return Err("JPEG senza dati immagine".into());
+            return Err(tx!("JPEG senza dati immagine", "JPEG without image data").into());
         }
         let len = usize::from(u16::from_be_bytes([*b.get(pos).ok_or("JPEG troncato")?, *b.get(pos + 1).ok_or("JPEG troncato")?]));
         if len < 2 || pos + len > b.len() {
-            return Err("segmento JPEG non valido".into());
+            return Err(tx!("segmento JPEG non valido", "invalid JPEG segment").into());
         }
         out.push(Segment { marker, range: start..pos + len, payload: pos + 2..pos + len });
         pos += len;
@@ -67,7 +67,7 @@ pub fn replace_xmp(b: &[u8], packet: &str) -> Result<Vec<u8>, String> {
     let (segs, sos) = segments(b)?;
     let payload_len = XMP_SIG.len() + packet.len();
     if payload_len > MAX_SEGMENT_PAYLOAD {
-        return Err("metadati XMP troppo grandi per un segmento JPEG".into());
+        return Err(tx!("metadati XMP troppo grandi per un segmento JPEG", "XMP metadata too large for a JPEG segment").into());
     }
     let mut seg = Vec::with_capacity(payload_len + 4);
     seg.extend_from_slice(&[0xFF, 0xE1]);
@@ -100,17 +100,17 @@ pub fn replace_xmp(b: &[u8], packet: &str) -> Result<Vec<u8>, String> {
         }
     }
     if !inserted {
-        return Err("posizione per XMP non trovata".into());
+        return Err(tx!("posizione per XMP non trovata", "no place found for the XMP").into());
     }
     let new_sos = out.len();
     out.extend_from_slice(&b[sos..]);
     // Verification: image data identical, structure parses, packet reads back.
     let (_, check_sos) = segments(&out)?;
     if check_sos != new_sos || out[new_sos..] != b[sos..] {
-        return Err("verifica fallita: dati immagine diversi".into());
+        return Err(tx!("verifica fallita: dati immagine diversi", "verification failed: image data differ").into());
     }
     if read_xmp(&out).is_none() {
-        return Err("verifica fallita: XMP non rileggibile".into());
+        return Err(tx!("verifica fallita: XMP non rileggibile", "verification failed: the XMP cannot be read back").into());
     }
     Ok(out)
 }

@@ -131,7 +131,7 @@ pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
     let info = d.info().ok_or("JPEG: no header")?;
     let (w, h) = (usize::from(info.width), usize::from(info.height));
     if px.len() < w * h * 3 {
-        return Err("JPEG: short output".into());
+        return Err(tx!("JPEG: dati incompleti", "JPEG: short output").into());
     }
     Ok(Rgb { w, h, px })
 }
@@ -160,7 +160,7 @@ fn heif_profile(b: &[u8]) -> Option<lucida_cms::Profile> {
 fn heif_rgb(img: heic_rs::Image) -> Result<Rgb, String> {
     let (w, h) = (img.width as usize, img.height as usize);
     if img.data.len() < w * h * 3 {
-        return Err("HEIC: dati incompleti".into());
+        return Err(tx!("HEIC: dati incompleti", "HEIC: incomplete data").into());
     }
     Ok(Rgb { w, h, px: img.data })
 }
@@ -170,7 +170,7 @@ fn heif_rgb(img: heic_rs::Image) -> Result<Rgb, String> {
 /// informative in HEIF), colours converted from Display P3 / Rec. 2020 to sRGB.
 pub fn decode_heif(b: &[u8]) -> Result<Rgb, String> {
     let opts = heic_rs::DecodeOptions::default().with_layout(heic_rs::PixelLayout::Rgb8).with_transforms(true);
-    let img = std::panic::catch_unwind(|| heic_rs::decode(b, &opts)).map_err(|_| "HEIC: errore interno del decoder".to_string())?.map_err(|e| format!("HEIC: {e}"))?;
+    let img = std::panic::catch_unwind(|| heic_rs::decode(b, &opts)).map_err(|_| tx!("HEIC: errore interno del decoder", "HEIC: internal decoder error").to_string())?.map_err(|e| format!("HEIC: {e}"))?;
     let mut rgb = heif_rgb(img)?;
     if let Some(p) = heif_profile(b) {
         convert_to_srgb(&mut rgb, &p);
@@ -218,7 +218,7 @@ fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
     let planes = psd.decode_merged().map_err(|e| format!("PSD: {e}"))?;
     let bps = usize::from(h.depth / 8).max(1);
     if h.depth == 1 {
-        return Err("PSD bitmap a 1 bit non supportato".into());
+        return Err(tx!("PSD bitmap a 1 bit non supportato", "1-bit bitmap PSD not supported").into());
     }
     // Sample `i` of channel `c` as 0..1.
     let sample = |c: usize, i: usize| -> f32 {
@@ -265,7 +265,7 @@ fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
             }
             return Ok(Rgb { w, h: ht, px });
         }
-        other => return Err(format!("PSD in modalità colore {other:?} non supportata")),
+        other => return Err(tf!("PSD in modalità colore {other:?} non supportata", "PSD colour mode {other:?} not supported")),
     }
     let mut rgb = Rgb { w, h: ht, px };
     if let Some(icc) = psd.icc_profile() {
@@ -346,7 +346,7 @@ fn decode_svg(b: &[u8], long: u32) -> Result<Rgb, String> {
     let size = tree.size();
     let s = long as f32 / size.width().max(size.height()).max(1.0);
     let (w, h) = (((size.width() * s).ceil() as u32).max(1), ((size.height() * s).ceil() as u32).max(1));
-    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or("SVG troppo grande")?;
+    let mut pm = tiny_skia::Pixmap::new(w, h).ok_or(tx!("SVG troppo grande", "SVG too large"))?;
     pm.fill(tiny_skia::Color::WHITE);
     resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pm.as_mut());
     let px = pm.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -375,10 +375,10 @@ fn video_poster(path: &Path, size: u32) -> Result<Rgb, String> {
         dir.join(format!("{}.png", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
     } else {
         let png = dir.join("poster.png");
-        std::process::Command::new("ffmpegthumbnailer").arg("-i").arg(path).arg("-o").arg(&png).args(["-s", &size.to_string()]).output().map_err(|_| "nessun generatore di miniature video".to_string())?;
+        std::process::Command::new("ffmpegthumbnailer").arg("-i").arg(path).arg("-o").arg(&png).args(["-s", &size.to_string()]).output().map_err(|_| tx!("nessun generatore di miniature video", "no video thumbnailer available").to_string())?;
         png
     };
-    let img = image::open(&out).map_err(|_| "anteprima video non disponibile".to_string())?.to_rgb8();
+    let img = image::open(&out).map_err(|_| tx!("anteprima video non disponibile", "video preview not available").to_string())?.to_rgb8();
     let _ = std::fs::remove_file(&out);
     Ok(Rgb { w: img.width() as usize, h: img.height() as usize, px: img.into_raw() })
 }
@@ -387,12 +387,12 @@ fn video_poster(path: &Path, size: u32) -> Result<Rgb, String> {
 /// converts through `sips`.
 fn decode_via_sips(path: &Path) -> Result<Rgb, String> {
     if !cfg!(target_os = "macos") {
-        return Err(format!("formato {} non supportato su questo sistema", catalog::ext_of(path).to_uppercase()));
+        return Err(tf!("formato {} non supportato su questo sistema", "{} format not supported on this system", catalog::ext_of(path).to_uppercase()));
     }
     let out = std::env::temp_dir().join(format!("lucida-sips-{}-{}.png", std::process::id(), xxhash_rust::xxh3::xxh3_64(path.to_string_lossy().as_bytes())));
     let st = std::process::Command::new("sips").args(["-s", "format", "png"]).arg(path).arg("--out").arg(&out).output().map_err(|e| e.to_string())?;
     if !st.status.success() {
-        return Err("conversione di sistema non riuscita".into());
+        return Err(tx!("conversione di sistema non riuscita", "system conversion failed").into());
     }
     let img = image::open(&out).map_err(|e| e.to_string())?.to_rgb8();
     let _ = std::fs::remove_file(&out);
@@ -405,7 +405,7 @@ fn decode_pdf(b: &[u8], long: u32) -> Result<Rgb, String> {
     use hayro::hayro_syntax::Pdf;
     let pdf = Pdf::new(b.to_vec()).map_err(|e| format!("PDF: {e:?}"))?;
     let pages = pdf.pages();
-    let page = pages.first().ok_or("PDF senza pagine")?;
+    let page = pages.first().ok_or(tx!("PDF senza pagine", "PDF has no pages"))?;
     let (w, h) = page.render_dimensions();
     let scale = (long as f32 / w.max(h).max(1.0)).clamp(0.05, 8.0);
     let settings = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
@@ -668,7 +668,7 @@ pub fn thumb_rgb(path: &Path) -> Result<(Rgb, u8), String> {
     let (rgb, orientation, _) = load_source(path, &bytes, THUMB_PX)?;
     let small = fit(rgb, THUMB_PX);
     if small.w == 0 {
-        return Err("resize failed".into());
+        return Err(tx!("ridimensionamento fallito", "resize failed").into());
     }
     Ok((small, orientation))
 }

@@ -92,7 +92,7 @@ fn is_description(n: &Node) -> bool {
 
 /// Sets (`Some`) or removes (`None`) a simple property in an `x:xmpmeta` element.
 pub fn set(xmpmeta: &str, prop: Prop, value: Option<&str>) -> Result<String, String> {
-    let doc = Document::parse(xmpmeta).map_err(|e| format!("XMP non valido: {e}"))?;
+    let doc = Document::parse(xmpmeta).map_err(|e| tf!("XMP non valido: {e}", "invalid XMP: {e}"))?;
     let descs: Vec<Node> = doc.descendants().filter(is_description).collect();
     let Some(first) = descs.first() else {
         return Err("XMP senza rdf:Description".into());
@@ -144,7 +144,7 @@ pub fn set(xmpmeta: &str, prop: Prop, value: Option<&str>) -> Result<String, Str
     for (r, text) in edits {
         out.replace_range(r, &text);
     }
-    Document::parse(&out).map_err(|e| format!("modifica XMP non valida: {e}"))?;
+    Document::parse(&out).map_err(|e| tf!("modifica XMP non valida: {e}", "the XMP edit is not valid XML: {e}"))?;
     Ok(out)
 }
 
@@ -226,7 +226,7 @@ pub fn set_value(xmpmeta: &str, prop: Prop, value: Option<&Value>) -> Result<Str
     // Remove every occurrence first (attribute or element form).
     let cleared = set(xmpmeta, prop, None)?;
     let Some(v) = value.filter(|v| !v.is_empty()) else { return Ok(cleared) };
-    let doc = Document::parse(&cleared).map_err(|e| format!("XMP non valido: {e}"))?;
+    let doc = Document::parse(&cleared).map_err(|e| tf!("XMP non valido: {e}", "invalid XMP: {e}"))?;
     let first = doc.descendants().find(is_description).ok_or("XMP senza rdf:Description")?;
     let range = first.range();
     let desc_q = qname_at(&cleared, range.start).to_string();
@@ -250,14 +250,14 @@ pub fn set_value(xmpmeta: &str, prop: Prop, value: Option<&Value>) -> Result<Str
         out.replace_range(range.end - 2..range.end, &format!(">\n{body}\n  </{desc_q}>"));
     } else {
         let close = format!("</{desc_q}>");
-        let at = cleared[..range.end].rfind(&close).ok_or("tag di chiusura non trovato")?;
+        let at = cleared[..range.end].rfind(&close).ok_or(tx!("tag di chiusura non trovato", "closing tag not found"))?;
         out.insert_str(at, &format!("{body}\n  "));
     }
     if !decl.is_empty() {
         let at = range.start + 1 + desc_q.len();
         out.insert_str(at, &decl);
     }
-    Document::parse(&out).map_err(|e| format!("modifica XMP non valida: {e}"))?;
+    Document::parse(&out).map_err(|e| tf!("modifica XMP non valida: {e}", "the XMP edit is not valid XML: {e}"))?;
     Ok(out)
 }
 

@@ -152,4 +152,14 @@ Fujifilm RAW files). What is missing and what has been verified is in
 
 ## Licence
 
-At your option [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+Made by [Rootlabs](https://rootlabs.it/). Copyright © 2026 Rootlabs.
+
+Lucida is free software: you can redistribute it and/or modify it under the terms of the
+[GNU General Public License](LICENSE), version 3 or (at your option) any later version. It comes with
+no warranty.
+
+The libraries in `crates/` (RAW decoder, colour management, codecs, PSD reader, HEIC decoder) keep their
+original licence, MIT OR Apache-2.0, and can be reused on those terms.
+
+The Rootlabs name and logo are trademarks of Rootlabs: as allowed by section 7(e) of the GPL, the licence
+does not grant rights to use them (forks must not present themselves as made by Rootlabs).

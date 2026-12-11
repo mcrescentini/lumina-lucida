@@ -2,7 +2,7 @@
 name = "lucida"
 version = "0.1.0"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 description = "Fast photo culler and metadata tagger for JPEG and RAW"
 
 [dependencies]
