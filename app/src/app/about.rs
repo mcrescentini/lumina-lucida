@@ -87,10 +87,11 @@ impl App {
                     for line in [
                         tx!("Decoder RAW, gestione colore, codec e lettore PSD da PhotoSplice (MIT OR Apache-2.0).", "RAW decoder, colour management, codecs and PSD reader from PhotoSplice (MIT OR Apache-2.0)."),
                         tx!("Decoder HEIC: heic-rs (MIT OR Apache-2.0).", "HEIC decoder: heic-rs (MIT OR Apache-2.0)."),
-                        tx!("Funzioni ispirate a Geeqie, Photo Mechanic e Adobe Bridge (nessun codice copiato).", "Features inspired by Geeqie, Photo Mechanic and Adobe Bridge (no code copied)."),
+                        tx!("Ispirata al visore Geeqie (nessun codice copiato).", "Inspired by the Geeqie viewer (no code copied)."),
                         tx!("Mappe © OpenStreetMap contributors (ODbL). Geocodifica: Nominatim.", "Maps © OpenStreetMap contributors (ODbL). Geocoding: Nominatim."),
                         tx!("Font Inter e JetBrains Mono (SIL OFL 1.1).", "Inter and JetBrains Mono fonts (SIL OFL 1.1)."),
                         tx!("Elenco completo delle librerie: THIRD-PARTY-NOTICES.md.", "Full list of libraries: THIRD-PARTY-NOTICES.md."),
+                        tx!("Adobe, Bridge, Lightroom e Photoshop sono marchi di Adobe Inc.; Photo Mechanic è un marchio di Camera Bits, Inc.; Capture One è un marchio di Capture One A/S. Sono citati solo per indicare la compatibilità dei file: Lucida non è affiliata né approvata da loro.", "Adobe, Bridge, Lightroom and Photoshop are trademarks of Adobe Inc.; Photo Mechanic is a trademark of Camera Bits, Inc.; Capture One is a trademark of Capture One A/S. They are named only to describe file compatibility: Lucida is not affiliated with or endorsed by them."),
                     ] {
                         ui.label(dim(line));
                     }

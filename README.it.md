@@ -20,8 +20,8 @@
 
 ---
 
-Lucida nasce per chi deve **scorrere, scartare, valutare e didascalizzare** centinaia di foto in fretta,
-come in Photo Mechanic, con la ricchezza di funzioni di Geeqie e Adobe Bridge. Apre le cartelle all'istante
+Lucida nasce per chi deve **scorrere, scartare, valutare e didascalizzare** centinaia di foto in fretta:
+veloce nella selezione, ricca di funzioni per i metadati. Apre le cartelle all'istante
 usando le **anteprime che le fotocamere incorporano nei RAW**, scrive stelle, etichette e IPTC in **XMP
 standard** leggibile da Lightroom, Bridge, Capture One e Photo Mechanic, e usa la **GPU** (Metal, Vulkan,
 DirectX 12) per disegnare l'interfaccia.
@@ -160,3 +160,5 @@ licenza originale, MIT OR Apache-2.0, e si possono riusare a quelle condizioni.
 
 Il nome e il logo Rootlabs sono marchi di Rootlabs: come consentito dalla sezione 7(e) della GPL, la
 licenza non dà diritti sul loro uso (le versioni derivate non possono presentarsi come realizzate da Rootlabs).
+
+Adobe, Bridge, Lightroom e Photoshop sono marchi di Adobe Inc.; Photo Mechanic è un marchio di Camera Bits, Inc.; Capture One è un marchio di Capture One A/S. Sono citati solo per indicare la compatibilità dei file: Lucida non è affiliata né approvata da loro.

@@ -1,4 +1,4 @@
-//! Bridge-style layout: four tabbed panel groups (left top/bottom, right top/bottom) around the
+//! Panel layout: four tabbed panel groups (left top/bottom, right top/bottom) around the
 //! content, a toolbar with history and workspaces, a path bar, and a status bar with the
 //! thumbnail size and the view styles. Tabs move between groups by dragging; workspaces keep
 //! the arrangement.

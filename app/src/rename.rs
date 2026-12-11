@@ -1,4 +1,4 @@
-//! Batch rename as in Bridge: a list of parts (text, date, sequence number, metadata…) that make
+//! Batch rename: a list of parts (text, date, sequence number, metadata…) that make
 //! the new name, a destination (same folder, move, copy), a compatibility check for Windows, macOS
 //! and Unix names, and the original name kept in `xmpMM:PreservedFileName`.
 
@@ -59,7 +59,7 @@ impl DateSource {
 /// Date formats offered in the menu (strftime subset understood by `vars::format_date`).
 pub const DATE_FORMATS: &[&str] = &["%Y%m%d", "%Y-%m-%d", "%Y%m%d_%H%M%S", "%Y-%m-%d_%H-%M-%S", "%d%m%Y", "%d-%m-%Y", "%m%d%Y", "%y%m%d", "%Y", "%Y-%m", "%H%M%S", "%H%M"];
 
-/// "%Y%m%d" → "AAAAMMGG" / "YYYYMMDD", as Bridge names the formats.
+/// "%Y%m%d" → "AAAAMMGG" / "YYYYMMDD", the format names shown to the user.
 pub fn date_format_label(f: &str) -> String {
     let (y, m, d, h, mi, s, yy) = if crate::i18n::en() { ("YYYY", "MM", "DD", "HH", "MM", "SS", "YY") } else { ("AAAA", "MM", "GG", "HH", "MM", "SS", "AA") };
     f.replace("%Y", y).replace("%y", yy).replace("%m", m).replace("%d", d).replace("%H", h).replace("%M", mi).replace("%S", s)
@@ -159,7 +159,7 @@ pub struct Spec {
 }
 
 impl Default for Spec {
-    /// Bridge's example: "Progetto_" + date YYYYMMDD + "_" + four-digit sequence.
+    /// Default preset: "Progetto_" + date YYYYMMDD + "_" + four-digit sequence.
     fn default() -> Self {
         Spec {
             tokens: vec![Token::Text(tx!("Progetto_", "Project_").into()), Token::Date { source: DateSource::Captured, format: "%Y%m%d".into() }, Token::Text("_".into()), Token::Seq { start: 1, digits: 4 }],

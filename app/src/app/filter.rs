@@ -1,4 +1,4 @@
-//! The Filter panel, as in Bridge: facets (file type, rating, label, keywords, dates, camera,
+//! The Filter panel: facets (file type, rating, label, keywords, dates, camera,
 //! lens, exposure) with the number of photos for each value. Values of one facet add up (OR),
 //! facets narrow each other (AND); keywords can be required all together.
 
@@ -67,7 +67,7 @@ impl Facet {
 #[derive(Default)]
 pub struct Facets {
     pub sel: BTreeMap<Facet, BTreeSet<String>>,
-    /// Keep the filter when another folder opens (Bridge's pin).
+    /// Keep the filter when another folder opens (the pin button).
     pub pinned: bool,
     /// All chosen keywords must be present (instead of any of them).
     pub keywords_all: bool,

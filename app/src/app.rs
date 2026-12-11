@@ -85,7 +85,7 @@ struct Prefs {
     favorites: Vec<PathBuf>,
     /// Saved export settings (Export window, right-click › Export with).
     export_presets: Vec<crate::output::ExportPreset>,
-    /// Panel groups and tabs (Bridge-style layout).
+    /// Panel groups and tabs.
     layout: layout::PanelLayout,
     grid_style: layout::GridStyle,
     /// Subfolders shown as cells in the grid.
@@ -1157,7 +1157,7 @@ impl App {
         let width = ui.available_width();
         let cols = (((width - gap) / (cell + gap)).floor() as usize).max(1);
         self.grid_cols = cols;
-        // Subfolders first, as cells (Bridge's "Show folders").
+        // Subfolders first, as cells ("Show folders").
         let dirs: Vec<PathBuf> = if self.prefs.show_dirs && self.folder.is_some() { self.subdirs.clone() } else { Vec::new() };
         let nf = dirs.len();
         let rows = (nf + self.view.len()).div_ceil(cols);
@@ -1206,7 +1206,7 @@ impl App {
                             ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
                         }
                         if resp.dnd_release_payload::<PhotoDrag>().is_some() {
-                            // Dropped photos: move (Alt/Option: copy), like Bridge.
+                            // Dropped photos: move (Alt/Option: copy), as in the system file manager.
                             let copy = ui.input(|i| i.modifiers.alt);
                             self.transfer_targets(&d, copy);
                         }
@@ -1226,7 +1226,7 @@ impl App {
                     resp.dnd_set_drag_payload(PhotoDrag);
                     self.paint_cell(ui, rect, idx, pos == self.cursor, resp.hovered());
                     if resp.secondary_clicked() && !self.selection.contains(&idx) {
-                        // Right-click on an unselected photo selects it, as in Finder and Bridge.
+                        // Right-click on an unselected photo selects it, as in Finder.
                         self.cursor = pos;
                         self.selection = [idx].into();
                         self.anchor = Some(pos);

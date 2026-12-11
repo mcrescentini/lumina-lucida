@@ -20,8 +20,8 @@
 
 ---
 
-Lucida is for people who need to **browse, cull, rate and caption** hundreds of photos quickly, as in
-Photo Mechanic, with the breadth of Geeqie and Adobe Bridge. Folders open instantly thanks to the
+Lucida is for people who need to **browse, cull, rate and caption** hundreds of photos quickly: fast at
+culling, rich in metadata tools. Folders open instantly thanks to the
 **previews cameras embed in RAW files**; ratings, labels and IPTC are written as **standard XMP** read by
 Lightroom, Bridge, Capture One and Photo Mechanic; the interface is drawn on the **GPU** (Metal, Vulkan,
 DirectX 12).
@@ -161,3 +161,5 @@ original licence, MIT OR Apache-2.0, and can be reused on those terms.
 
 The Rootlabs name and logo are trademarks of Rootlabs: as allowed by section 7(e) of the GPL, the licence
 does not grant rights to use them (forks must not present themselves as made by Rootlabs).
+
+Adobe, Bridge, Lightroom and Photoshop are trademarks of Adobe Inc.; Photo Mechanic is a trademark of Camera Bits, Inc.; Capture One is a trademark of Capture One A/S. They are named only to describe file compatibility: Lucida is not affiliated with or endorsed by them.

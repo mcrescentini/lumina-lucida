@@ -25,14 +25,14 @@ pub enum MetaMode {
     None,
 }
 
-/// Named export settings, like Bridge's export presets.
+/// Named export settings (presets).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportPreset {
     pub name: String,
     pub opts: ExportOptions,
 }
 
-/// Where exports go, as in Bridge's "Save to".
+/// Where exports go ("Save to").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Location {
     /// Chosen when the export starts.
@@ -163,7 +163,7 @@ pub fn resample(src: Rgb, nw: usize, nh: usize, method: Resample) -> Rgb {
     Rgb { w: nw, h: nh, px: to.into_vec() }
 }
 
-/// Bridge's JPEG quality scale 0–12 ↔ encoder quality 1–100.
+/// JPEG quality on the 0–12 scale common in photo software ↔ encoder quality 1–100.
 pub fn quality_from_12(q: u8) -> u8 {
     (30 + u32::from(q.min(12)) * 70 / 12) as u8
 }

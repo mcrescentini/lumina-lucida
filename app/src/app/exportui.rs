@@ -1,4 +1,4 @@
-//! The Export settings, laid out like Bridge's Export panel: presets, Save to, file format, image
+//! The Export settings: presets, Save to, file format, image
 //! size, metadata; and the export job itself (window, quick export by dragging onto a preset).
 
 use std::path::PathBuf;
@@ -118,7 +118,7 @@ pub fn export_form(ui: &mut Ui, o: &mut ExportOptions, templates: &[String]) {
             ui.separator();
             ui.label(tx!("Qualità", "Quality"));
             let mut q = output::quality_to_12(o.quality);
-            if ui.add(egui::Slider::new(&mut q, 0..=12)).on_hover_text(tx!("Scala di Bridge e Photoshop: 12 = massima", "Bridge and Photoshop scale: 12 = maximum")).changed() {
+            if ui.add(egui::Slider::new(&mut q, 0..=12)).on_hover_text(tx!("Scala 0–12: 12 = massima", "Scale 0–12: 12 = maximum")).changed() {
                 o.quality = output::quality_from_12(q);
             }
         }

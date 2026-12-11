@@ -934,7 +934,7 @@ fn facets_narrow_the_view() {
     assert_eq!(h.state_mut().run_action("list", &ctx).unwrap().lines().count(), all);
 }
 
-/// Batch rename end to end on fresh files: Bridge-style parts, RAW+XMP pairs kept together,
+/// Batch rename end to end on fresh files: name parts, RAW+XMP pairs kept together,
 /// original name preserved in XMP, extension case, copy mode, undo.
 #[test]
 fn batch_rename_end_to_end() {
@@ -985,7 +985,7 @@ fn batch_rename_end_to_end() {
     assert_eq!(restored, ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.JPG"]);
 }
 
-/// Bridge-style export on a copy of a real iPhone HEIC: HEIC → JPEG preset, subfolder, conflict
+/// Export on a copy of a real iPhone HEIC: HEIC → JPEG preset, subfolder, conflict
 /// handling, size in cm at a given PPI, location removed, template + extra keywords.
 #[test]
 fn export_bridge_options() {

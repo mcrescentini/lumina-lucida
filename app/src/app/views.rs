@@ -1,4 +1,4 @@
-//! The "Details" and "List" styles of the content area, as in Bridge's status bar buttons.
+//! The "Details" and "List" styles of the content area, chosen from the status bar buttons.
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 

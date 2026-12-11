@@ -1,4 +1,4 @@
-//! The Batch Rename window, laid out like Bridge's: presets, destination folder, new filename
+//! The Batch Rename window: presets, destination folder, new filename
 //! parts with − / +, options, preview.
 
 use egui::{RichText, Ui};
