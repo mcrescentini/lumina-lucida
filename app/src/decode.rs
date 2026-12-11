@@ -131,6 +131,77 @@ pub fn decode_jpeg(b: &[u8]) -> Result<Rgb, String> {
     Ok(Rgb { w, h, px })
 }
 
+/// Photoshop PSD/PSB: the merged (flattened) image Photoshop stores with "Maximize compatibility",
+/// read with PhotoSplice's PSD crate. RGB, grayscale and CMYK at 8, 16 and 32 bits; the embedded ICC
+/// profile is honoured.
+fn decode_psd(b: &[u8]) -> Result<Rgb, String> {
+    use lucida_psd::header::ColorMode;
+    let psd = lucida_psd::file::PsdFile::from_bytes(b).map_err(|e| format!("PSD: {e}"))?;
+    let h = &psd.header;
+    let (w, ht) = (h.width as usize, h.height as usize);
+    let n = w * ht;
+    if n == 0 {
+        return Err("PSD vuoto".into());
+    }
+    let planes = psd.decode_merged().map_err(|e| format!("PSD: {e}"))?;
+    let bps = usize::from(h.depth / 8).max(1);
+    if h.depth == 1 {
+        return Err("PSD bitmap a 1 bit non supportato".into());
+    }
+    // Sample `i` of channel `c` as 0..1.
+    let sample = |c: usize, i: usize| -> f32 {
+        let o = (c * n + i) * bps;
+        match h.depth {
+            8 => f32::from(planes.get(o).copied().unwrap_or(0)) / 255.0,
+            16 => f32::from(u16::from_be_bytes([planes.get(o).copied().unwrap_or(0), planes.get(o + 1).copied().unwrap_or(0)])) / 65535.0,
+            // 32-bit documents are linear light: encode with the sRGB curve.
+            _ => {
+                let v = f32::from_be_bytes([planes.get(o).copied().unwrap_or(0), planes.get(o + 1).copied().unwrap_or(0), planes.get(o + 2).copied().unwrap_or(0), planes.get(o + 3).copied().unwrap_or(0)]).clamp(0.0, 1.0);
+                if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+            }
+        }
+    };
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut px = Vec::with_capacity(n * 3);
+    match h.color_mode {
+        ColorMode::Rgb => {
+            for i in 0..n {
+                px.extend_from_slice(&[q(sample(0, i)), q(sample(1, i)), q(sample(2, i))]);
+            }
+        }
+        ColorMode::Grayscale | ColorMode::Duotone => {
+            for i in 0..n {
+                let v = q(sample(0, i));
+                px.extend_from_slice(&[v, v, v]);
+            }
+        }
+        ColorMode::Cmyk => {
+            // PSD stores CMYK inverted (1 = no ink). With a CMYK profile use it, else a naive mix.
+            let ink: Vec<u8> = (0..n).flat_map(|i| (0..4).map(move |c| (c, i))).map(|(c, i)| q(1.0 - sample(c, i))).collect();
+            let profile = psd.icc_profile().and_then(|p| lucida_cms::Profile::parse(p).ok()).filter(|p| p.color_space == lucida_cms::ColorSpace::Cmyk);
+            match profile.and_then(|p| lucida_cms::Transform::new(&p, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true).ok()) {
+                Some(t) => {
+                    px.resize(n * 3, 0);
+                    t.convert_u8(&ink, 4, &mut px, 3, false);
+                }
+                None => {
+                    for k in ink.chunks_exact(4) {
+                        let kk = 1.0 - f32::from(k[3]) / 255.0;
+                        px.extend((0..3).map(|c| q((1.0 - f32::from(k[c]) / 255.0) * kk)));
+                    }
+                }
+            }
+            return Ok(Rgb { w, h: ht, px });
+        }
+        other => return Err(format!("PSD in modalità colore {other:?} non supportata")),
+    }
+    let mut rgb = Rgb { w, h: ht, px };
+    if let Some(icc) = psd.icc_profile() {
+        to_srgb_icc(&mut rgb, icc);
+    }
+    Ok(rgb)
+}
+
 /// Formats beyond JPEG/RAW through PhotoSplice's codecs (HEIC, EXR, FITS, DDS, DPX…), with the
 /// `image` crate as fallback. Alpha is composited over mid grey; embedded ICC profiles are honoured.
 fn decode_other(b: &[u8]) -> Result<Rgb, String> {
@@ -286,6 +357,10 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         }
         let desc = format!("JPEG {}×{}", rgb.w, rgb.h);
         Ok((rgb, exif_orientation(bytes).unwrap_or(1), desc))
+    } else if matches!(catalog::ext_of(path).as_str(), "psd" | "psb") {
+        let rgb = decode_psd(bytes)?;
+        let desc = format!("PSD {}×{}", rgb.w, rgb.h);
+        Ok((rgb, 1, desc))
     } else {
         let rgb = decode_other(bytes)?;
         let desc = format!("{} {}×{}", catalog::ext_of(path).to_uppercase(), rgb.w, rgb.h);

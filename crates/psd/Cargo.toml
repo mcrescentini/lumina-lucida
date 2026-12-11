@@ -1,0 +1,17 @@
+[package]
+name = "lucida-psd"
+description = "Photoshop PSD/PSB reader. Copied from PhotoSplice (MIT OR Apache-2.0)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+corpus = []
+serde = ["dep:serde"]
+testgen = []
+
+[dependencies]
+thiserror = "2"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+serde = { version = "1", features = ["derive", "rc"], optional = true }

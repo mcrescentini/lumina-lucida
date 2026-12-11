@@ -284,3 +284,32 @@ fn iptc_reload_sees_sidecar_created_after_scan() {
     let s = meta::read_scan(&stale);
     let _ = s;
 }
+
+#[test]
+fn reads_photoshop_files() {
+    use lucida_psd::builder::{PixelData, PsdBuilder};
+    use lucida_psd::header::ColorMode;
+    let dir = tempfile::tempdir().unwrap();
+    let (w, h) = (40u32, 30u32);
+    let mut rgba = Vec::new();
+    for _ in 0..w * h {
+        rgba.extend_from_slice(&[200, 40, 20, 255]);
+    }
+    let mut b = PsdBuilder::new(w, h);
+    b.composite(PixelData::Rgba8(rgba));
+    std::fs::write(dir.path().join("a.psd"), b.to_bytes().unwrap()).unwrap();
+    let mut b16 = PsdBuilder::new(w, h).depth(16);
+    b16.composite(PixelData::Rgba16(vec![65535, 0, 0, 65535].repeat((w * h) as usize)));
+    std::fs::write(dir.path().join("b.psd"), b16.to_bytes().unwrap()).unwrap();
+    let mut bc = PsdBuilder::new(w, h).color_mode(ColorMode::Cmyk);
+    // Pure cyan ink (builder takes ink amounts, 255 = full).
+    bc.composite(PixelData::Cmyka8([255u8, 0, 0, 0, 255].repeat((w * h) as usize)));
+    std::fs::write(dir.path().join("c.psd"), bc.to_bytes().unwrap()).unwrap();
+    let a = decode::full(&dir.path().join("a.psd")).unwrap();
+    assert_eq!(a.size, [40, 30]);
+    assert_eq!(a.screen.pixels[0], egui::Color32::from_rgb(200, 40, 20));
+    assert_eq!(decode::full(&dir.path().join("b.psd")).unwrap().screen.pixels[5], egui::Color32::from_rgb(255, 0, 0));
+    let c = decode::full(&dir.path().join("c.psd")).unwrap().screen.pixels[0];
+    assert!(c.r() < 40 && c.g() > 200 && c.b() > 200, "cyan: {c:?}");
+    assert_eq!(catalog::scan(dir.path()).unwrap().items.len(), 3);
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/raw", "crates/cms", "crates/codecs"]
+members = ["app", "crates/raw", "crates/cms", "crates/codecs", "crates/psd"]
 default-members = ["app"]
 
 [profile.dev]

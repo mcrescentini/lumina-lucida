@@ -2058,6 +2058,7 @@ dependencies = [
  "log",
  "lucida-cms",
  "lucida-codecs",
+ "lucida-psd",
  "lucida-raw",
  "memchr",
  "num_cpus",
@@ -2100,6 +2101,15 @@ dependencies = [
  "webp-rust",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "lucida-psd"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
