@@ -172,7 +172,12 @@ impl App {
 
         let sorts: Vec<Node> = Sort::ALL.iter().map(|&s| check(format!("sort {}", s.id()), s.label(), None, true, self.prefs.sort == s)).collect();
         let fullscreen = self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let style = self.prefs.grid_style;
         let view = vec![
+            item("nav.back", tx!("Indietro", "Back"), Some("Cmd+Alt+Left"), !self.nav.back.is_empty()),
+            item("nav.forward", tx!("Avanti", "Forward"), Some("Cmd+Alt+Right"), !self.nav.forward.is_empty()),
+            item("nav.up", tx!("Cartella superiore", "Enclosing folder"), Some("Cmd+Up"), self.folder.as_ref().and_then(|f| f.parent()).is_some()),
+            Node::Sep,
             check("view.grid", tx!("Griglia", "Grid"), Some("Cmd+1"), true, self.mode == Mode::Grid),
             check("view.viewer", tx!("Visore", "Viewer"), Some("Cmd+2"), true, self.mode == Mode::Viewer),
             check("view.compare", tx!("Confronto", "Compare"), Some("Cmd+3"), true, self.mode == Mode::Compare),
@@ -183,6 +188,15 @@ impl App {
             item("thumbs.bigger", tx!("Miniature più grandi", "Larger thumbnails"), Some("Cmd+Equal"), true),
             item("thumbs.smaller", tx!("Miniature più piccole", "Smaller thumbnails"), Some("Cmd+Minus"), true),
             Node::Sub(tx!("Ordina per", "Sort by").into(), sorts),
+            Node::Sub(
+                tx!("Stile griglia", "Grid style").into(),
+                vec![
+                    check("style thumbs", tx!("Miniature", "Thumbnails"), Some("Cmd+Alt+Shift+1"), true, style == super::layout::GridStyle::Thumbs),
+                    check("style details", tx!("Dettagli", "Details"), Some("Cmd+Alt+Shift+2"), true, style == super::layout::GridStyle::Details),
+                    check("style list", tx!("Elenco", "List"), Some("Cmd+Alt+Shift+3"), true, style == super::layout::GridStyle::List),
+                ],
+            ),
+            check("dirs", tx!("Mostra cartelle nella griglia", "Show folders in the grid"), None, true, self.prefs.show_dirs),
             Node::Sep,
             check("loupe", tx!("Lente 100%", "100% loupe"), Some("L"), true, self.loupe),
             check("clipping", tx!("Luci/ombre bruciate", "Clipped highlights/shadows"), Some("J"), true, self.show_clip),
@@ -280,17 +294,24 @@ impl App {
             .collect();
         spaces.push(Node::Sep);
         spaces.push(item("workspace.save", tx!("Salva spazio di lavoro…", "Save workspace…"), None, true));
-        let window = vec![
+        let mut window = vec![
             Node::Sub(tx!("Spazi di lavoro", "Workspaces").into(), spaces),
+            item("workspace.reset", tx!("Reimposta spazio di lavoro", "Reset workspace"), None, true),
             Node::Sep,
-            check("panel.folders", tx!("Pannello cartelle", "Folders panel"), None, true, self.prefs.show_folders),
-            check("panel.info", tx!("Pannello informazioni", "Info panel"), Some("I"), true, self.prefs.show_info),
-            item("tab.metadata", tx!("Metadati", "Metadata"), Some("Cmd+I"), true),
-            item("tab.keywords", tx!("Parole chiave", "Keywords"), Some("Cmd+Shift+K"), true),
-            item("tab.map", tx!("Mappa", "Map"), Some("Cmd+Alt+M"), true),
-            Node::Sep,
+            check("panel.folders", tx!("Colonna sinistra", "Left column"), None, true, self.prefs.show_folders),
+            check("panel.info", tx!("Colonna destra", "Right column"), Some("I"), true, self.prefs.show_info),
             item("panels.toggle", tx!("Mostra/nascondi pannelli", "Show/hide panels"), Some("Tab"), true),
+            Node::Sep,
         ];
+        for p in super::layout::Pane::ALL {
+            let key = match p {
+                super::layout::Pane::Metadata => Some("Cmd+I"),
+                super::layout::Pane::Keywords => Some("Cmd+Shift+K"),
+                super::layout::Pane::Map => Some("Cmd+Alt+M"),
+                _ => None,
+            };
+            window.push(check(format!("pane {}", p.id()), p.title(), key, true, self.prefs.layout.contains(p)));
+        }
 
         let mut help = vec![
             item("help", tx!("Guida di Lucida", "Lucida help"), Some("F1"), true),

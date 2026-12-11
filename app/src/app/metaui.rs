@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 
 use super::App;
 use crate::codes::Codes;
@@ -14,20 +14,12 @@ use crate::vars;
 use crate::writer::{Change, Job};
 use crate::xmp::Value;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RightTab {
-    Info,
-    Metadata,
-    Keywords,
-    Map,
-}
 
 /// (epoch, selection key, common values, fields whose values differ across the selection)
 pub type Loaded = (u64, u64, BTreeMap<&'static str, Value>, HashSet<&'static str>);
 
 /// State of the metadata editor for the photo under the cursor.
 pub struct MetaUi {
-    pub tab: RightTab,
     /// Which photos the editor shows (the cursor and the edit targets).
     key: Option<u64>,
     loaded: Option<BTreeMap<&'static str, Value>>,
@@ -56,7 +48,6 @@ impl MetaUi {
         let codes = config_dir.as_ref().map(|d| Codes::load(&d.join("codes.txt"))).unwrap_or_default();
         let library = config_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("keywords.txt")).ok()).map(|t| crate::keywords::parse(&t)).unwrap_or_default();
         Self {
-            tab: RightTab::Info,
             key: None,
             loaded: None,
             mixed: HashSet::new(),
@@ -578,18 +569,6 @@ impl App {
         if !open {
             self.metaui.show_templates = false;
         }
-    }
-
-    pub(super) fn right_tabs(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            for (t, name) in [(RightTab::Info, "Info"), (RightTab::Metadata, tx!("Metadati", "Metadata")), (RightTab::Keywords, "Keyword"), (RightTab::Map, tx!("Mappa", "Map"))] {
-                if ui.selectable_label(self.metaui.tab == t, name).clicked() {
-                    self.metaui.tab = t;
-                }
-            }
-        });
-        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
-        ui.add_space(4.0);
     }
 }
 

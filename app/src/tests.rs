@@ -868,3 +868,26 @@ fn menu_model_is_consistent() {
         }
     }
 }
+
+/// Off-screen shots of the layout styles (set LUCIDA_LAYOUT_SHOTS=<dir>, LUCIDA_DEMO=<folder>).
+#[test]
+fn layout_screenshots() {
+    let Ok(out) = std::env::var("LUCIDA_LAYOUT_SHOTS") else { return };
+    let demo = std::path::PathBuf::from(std::env::var("LUCIDA_DEMO").expect("LUCIDA_DEMO"));
+    unsafe {
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1500.0, 940.0)).with_pixels_per_point(1.0).wgpu().build_eframe(|cc| crate::app::App::new(cc, Some(demo.clone())));
+    let shots: &[(&str, &[&str])] = &[("thumbs", &["view.grid", "first"]), ("details", &["style details"]), ("list", &["style list"]), ("filmstrip", &["workspace 1"]), ("metadata-ws", &["workspace 2"])];
+    for (name, acts) in shots {
+        for a in *acts {
+            h.state_mut().act(a);
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < end {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        h.render().expect("render").save(Path::new(&out).join(format!("{name}.png"))).unwrap();
+    }
+}

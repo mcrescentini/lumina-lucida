@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 
-use egui::{Key, Modifiers, RichText, Ui};
+use egui::{Key, Modifiers, RichText};
 use serde::{Deserialize, Serialize};
 
-use super::metaui::RightTab;
 use super::{App, Mode};
 use crate::theme;
 
@@ -16,20 +15,26 @@ pub struct Workspace {
     pub mode: u8,
     pub show_folders: bool,
     pub show_info: bool,
-    /// 0 info, 1 metadata, 2 keywords, 3 map.
+    /// 0 info, 1 metadata, 2 keywords, 3 map (before panel layouts; kept for old settings).
     pub tab: u8,
     pub thumb_size: f32,
+    #[serde(default)]
+    pub layout: Option<super::layout::PanelLayout>,
+    #[serde(default)]
+    pub style: super::layout::GridStyle,
 }
 
 pub fn builtin() -> Vec<Workspace> {
-    let w = |name: &str, mode, show_folders, show_info, tab, thumb_size| Workspace { name: name.into(), mode, show_folders, show_info, tab, thumb_size };
+    use super::layout::{GridStyle, Pane::*, PanelLayout};
+    let w = |name: &str, mode, show_folders, show_info, thumb_size, layout: PanelLayout, style| Workspace { name: name.into(), mode, show_folders, show_info, tab: 0, thumb_size, layout: Some(layout), style };
     vec![
-        w(tx!("Selezione", "Culling"), 0, true, true, 0, 170.0),
-        w(tx!("Revisione", "Review"), 1, false, false, 0, 170.0),
-        w(tx!("Metadati", "Metadata"), 1, false, true, 1, 170.0),
-        w("Keyword", 0, true, true, 2, 140.0),
-        w(tx!("Mappa", "Map"), 0, false, true, 3, 120.0),
-        w(tx!("Provini grandi", "Large contact sheet"), 0, false, false, 0, 300.0),
+        w(tx!("Essenziali", "Essentials"), 0, true, true, 170.0, PanelLayout::default(), GridStyle::Thumbs),
+        w("Filmstrip", 1, true, true, 170.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter, Collections], vec![], vec![Metadata, Keywords, Info]]), GridStyle::Thumbs),
+        w(tx!("Metadati", "Metadata"), 0, true, true, 120.0, PanelLayout::of([vec![Favorites, Folders], vec![Filter], vec![Metadata], vec![Preview, Keywords]]), GridStyle::List),
+        w(tx!("Parole chiave", "Keywords"), 0, true, true, 140.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Keywords], vec![Preview, Metadata]]), GridStyle::Thumbs),
+        w(tx!("Revisione", "Review"), 1, false, false, 170.0, PanelLayout::default(), GridStyle::Thumbs),
+        w(tx!("Mappa", "Map"), 0, true, true, 120.0, PanelLayout::of([vec![Folders], vec![Filter], vec![Map], vec![Preview, Metadata]]), GridStyle::Thumbs),
+        w(tx!("Provini grandi", "Large contact sheet"), 0, false, false, 300.0, PanelLayout::default(), GridStyle::Thumbs),
     ]
 }
 
@@ -111,12 +116,16 @@ impl App {
         };
         self.prefs.show_folders = w.show_folders;
         self.prefs.show_info = w.show_info;
-        self.metaui.tab = match w.tab {
-            1 => RightTab::Metadata,
-            2 => RightTab::Keywords,
-            3 => RightTab::Map,
-            _ => RightTab::Info,
-        };
+        self.prefs.workspace_name = w.name.clone();
+        self.prefs.grid_style = w.style;
+        match &w.layout {
+            Some(l) => self.prefs.layout = l.clone(),
+            // Workspaces saved before panel layouts: show the tab they remembered.
+            None => {
+                let p = [super::layout::Pane::Info, super::layout::Pane::Metadata, super::layout::Pane::Keywords, super::layout::Pane::Map][usize::from(w.tab.min(3))];
+                self.prefs.layout.focus(p);
+            }
+        }
         self.prefs.thumb_size = w.thumb_size;
         self.scroll_grid = true;
         self.scroll_strip = true;
@@ -132,42 +141,13 @@ impl App {
             },
             show_folders: self.prefs.show_folders,
             show_info: self.prefs.show_info,
-            tab: match self.metaui.tab {
-                RightTab::Info => 0,
-                RightTab::Metadata => 1,
-                RightTab::Keywords => 2,
-                RightTab::Map => 3,
-            },
+            tab: 0,
             thumb_size: self.prefs.thumb_size,
+            layout: Some(self.prefs.layout.clone()),
+            style: self.prefs.grid_style,
         }
     }
 
-    pub(super) fn workspace_menu(&mut self, ui: &mut Ui) {
-        let all: Vec<Workspace> = builtin().into_iter().chain(self.prefs.workspaces.clone()).collect();
-        ui.menu_button(tx!("Spazio di lavoro", "Workspace"), |ui| {
-            for (i, w) in all.iter().enumerate() {
-                let label = if i < 9 { format!("{}   Cmd+Alt+{}", w.name, i + 1) } else { w.name.clone() };
-                if ui.button(label).clicked() {
-                    self.apply_workspace(w);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.workspace.save_name).hint_text("nome").desired_width(110.0));
-                if ui.add_enabled(!self.workspace.save_name.trim().is_empty(), egui::Button::new(tx!("Salva attuale", "Save current"))).clicked() {
-                    let name = self.workspace.save_name.trim().to_string();
-                    self.prefs.workspaces.retain(|w| w.name != name);
-                    let w = self.current_workspace(name);
-                    self.prefs.workspaces.push(w);
-                    self.workspace.save_name.clear();
-                }
-            });
-            if !self.prefs.workspaces.is_empty() && ui.button(tx!("Elimina i miei spazi", "Delete my workspaces")).clicked() {
-                self.prefs.workspaces.clear();
-            }
-        });
-    }
 
     /// Cmd+Alt+1…9 recall workspaces; user shortcuts run their palette action. Returns whether a
     /// key was consumed.

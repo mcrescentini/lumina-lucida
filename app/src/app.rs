@@ -24,6 +24,9 @@ mod outputui;
 mod search;
 mod view;
 mod workspace;
+pub mod layout;
+mod views;
+mod filter;
 pub mod menu;
 mod settings;
 #[cfg(target_os = "macos")]
@@ -79,7 +82,18 @@ struct Prefs {
     favorites: Vec<PathBuf>,
     /// Saved export settings (Export window, right-click › Export with).
     export_presets: Vec<crate::output::ExportPreset>,
+    /// Panel groups and tabs (Bridge-style layout).
+    layout: layout::PanelLayout,
+    grid_style: layout::GridStyle,
+    /// Subfolders shown as cells in the grid.
+    show_dirs: bool,
+    /// The workspace last chosen (highlighted in the toolbar).
+    workspace_name: String,
 }
+
+/// Payload of photos dragged from the grid (onto folders, export presets).
+#[derive(Clone)]
+pub struct PhotoDrag;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Sort {
@@ -165,6 +179,10 @@ impl Default for Prefs {
             language: "auto".into(),
             favorites: Vec::new(),
             export_presets: Vec::new(),
+            layout: layout::PanelLayout::default(),
+            grid_style: layout::GridStyle::Thumbs,
+            show_dirs: true,
+            workspace_name: String::new(),
         }
     }
 }
@@ -249,6 +267,7 @@ pub struct App {
     script_selecting: bool,
     about_open: bool,
     settings_open: bool,
+    nav: layout::NavUi,
     /// Menu choices from the native bar, run at the start of the next frame.
     menu_queue: Vec<String>,
     #[cfg(target_os = "macos")]
@@ -347,6 +366,7 @@ impl App {
             script_selecting: false,
             about_open: false,
             settings_open: false,
+            nav: layout::NavUi::default(),
             menu_queue: Vec::new(),
             #[cfg(target_os = "macos")]
             native: None,
@@ -415,6 +435,14 @@ impl App {
                 return;
             }
         };
+        if !self.nav.navigating
+            && let Some(old) = self.folder.clone()
+            && old != dir
+        {
+            self.nav.back.push(old);
+            self.nav.forward.clear();
+        }
+        self.nav.reveal = Some(dir.clone());
         self.prefs.recent.retain(|r| r != &dir);
         self.prefs.recent.insert(0, dir.clone());
         self.prefs.recent.truncate(MAX_RECENT);
@@ -829,8 +857,7 @@ impl App {
             return;
         }
         if cmd && !shift && pressed(Key::I) {
-            self.prefs.show_info = true;
-            self.metaui.tab = metaui::RightTab::Metadata;
+            self.focus_pane(layout::Pane::Metadata);
             return;
         }
         if cmd && !shift && pressed(Key::K) {
@@ -838,8 +865,7 @@ impl App {
             return;
         }
         if cmd && shift && pressed(Key::K) {
-            self.prefs.show_info = true;
-            self.metaui.tab = metaui::RightTab::Keywords;
+            self.focus_pane(layout::Pane::Keywords);
             return;
         }
         if cmd && shift && pressed(Key::E) {
@@ -1028,196 +1054,9 @@ impl App {
             self.menu_bar(ui);
             ui.add_space(2.0);
         }
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Lucida").font(theme::semibold(15.0)));
-            ui.add_space(8.0);
-            if ui.button(tx!("Apri cartella…", "Open folder…")).on_hover_text("Cmd/Ctrl+O").clicked() {
-                self.pick_folder();
-            }
-            ui.add_space(12.0);
-            ui.separator();
-            if ui.selectable_label(self.mode == Mode::Grid, tx!("Griglia", "Grid")).clicked() {
-                self.mode = Mode::Grid;
-                self.scroll_grid = true;
-            }
-            if ui.selectable_label(self.mode == Mode::Viewer, tx!("Visore", "Viewer")).clicked() {
-                self.mode = Mode::Viewer;
-                self.scroll_strip = true;
-            }
-            if ui.selectable_label(self.mode == Mode::Compare, tx!("Confronto", "Compare")).on_hover_text(tx!("C · 2–4 foto selezionate", "C · 2–4 selected photos")).clicked() {
-                self.mode = Mode::Compare;
-                self.scroll_strip = true;
-            }
-            ui.separator();
-            self.workspace_menu(ui);
-        });
-        // Second row: filters, sorting, thumbnail size.
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tx!("Stelle:", "Stars:"));
-            let mut changed = false;
-            let mut counts = [0usize; 7];
-            for i in 0..self.items.len() {
-                let r = self.metas.get(&i).map_or(0, |m| m.rating);
-                counts[(r + 1).clamp(0, 6) as usize] += 1;
-            }
-            let at_least = |r: i8| counts[(r + 1) as usize..].iter().sum::<usize>();
-            for (v, txt) in [(0i8, tx!("Tutte", "All")), (1, "1+"), (2, "2+"), (3, "3+"), (4, "4+"), (5, "5"), (-1, tx!("Scartate", "Rejected"))] {
-                let n = if v < 0 { counts[0] } else if v == 0 { self.items.len() } else { at_least(v) };
-                if ui.selectable_label(self.min_rating == v, txt).on_hover_text(tf!("{n} foto", "{n} photos")).clicked() {
-                    self.min_rating = v;
-                    changed = true;
-                }
-            }
-            ui.separator();
-            ui.label(tx!("Etichetta:", "Label:"));
-            for l in Label::ALL {
-                let on = self.label_filter == Some(l);
-                let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                ui.painter().circle_filled(rect.center(), if on { 7.0 } else { 5.5 }, l.color());
-                if on {
-                    ui.painter().circle_stroke(rect.center(), 8.5, Stroke::new(1.5, Color32::WHITE));
-                }
-                if resp.on_hover_text(l.name()).clicked() {
-                    self.label_filter = if on { None } else { Some(l) };
-                    changed = true;
-                }
-            }
-            if ui.selectable_label(self.tag_filter, "Tag").on_hover_text(tx!("Solo foto con tag", "Tagged photos only")).clicked() {
-                self.tag_filter = !self.tag_filter;
-                changed = true;
-            }
-            let kind = self.kind_filter;
-            egui::ComboBox::from_id_salt("kind").selected_text(kind.label()).show_ui(ui, |ui| {
-                for k in KindFilter::ALL {
-                    ui.selectable_value(&mut self.kind_filter, k, k.label());
-                }
-            });
-            changed |= kind != self.kind_filter;
-            if ui.selectable_label(self.stacks, tx!("Pile", "Stacks")).on_hover_text(tx!("Raggruppa le raffiche (scatti a meno di 1 s): una foto per pila", "Group bursts (shots less than 1 s apart): one photo per stack")).clicked() {
-                self.stacks = !self.stacks;
-                changed = true;
-            }
-            if changed {
-                self.rebuild_view();
-                self.select_only_cursor();
-                self.scroll_grid = true;
-            }
-            ui.separator();
-            let q = ui.add(egui::TextEdit::singleline(&mut self.quick).hint_text(tx!("Filtra…", "Filter…")).desired_width(130.0));
-            if q.changed() {
-                self.rebuild_view();
-                self.select_only_cursor();
-                self.scroll_grid = true;
-            }
-            let before = self.prefs.sort;
-            egui::ComboBox::from_id_salt("sort").selected_text(tf!("Ordina: {}", "Sort: {}", self.prefs.sort.label())).show_ui(ui, |ui| {
-                for s in Sort::ALL {
-                    ui.selectable_value(&mut self.prefs.sort, s, s.label());
-                }
-            });
-            if before != self.prefs.sort {
-                self.rebuild_view();
-                self.scroll_grid = true;
-            }
-            ui.checkbox(&mut self.prefs.auto_advance, tx!("Avanza", "Advance")).on_hover_text(tx!("Dopo stella/etichetta passa alla foto successiva", "Go to the next photo after a rating or label"));
-            if self.mode == Mode::Grid {
-                ui.separator();
-                ui.add(egui::Slider::new(&mut self.prefs.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text(tx!("Dimensione miniature", "Thumbnail size"));
-            }
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            let shown = self.view.len();
-            let total = self.items.len();
-            let mut s = if shown == total { tf!("{total} foto", "{total} photos") } else { tf!("{shown} di {total} foto", "{shown} of {total} photos") };
-            if self.selection.len() > 1 {
-                s += &tf!(" · {} selezionate", " · {} selected", self.selection.len());
-            }
-            if self.mode == Mode::Viewer {
-                s += &format!(" · zoom {:.0}%", self.shown_scale * ui.ctx().pixels_per_point() * 100.0);
-            }
-            if self.pending_writes > 0 {
-                s += &tf!(" · salvataggio {}", " · saving {}", self.pending_writes);
-            }
-            let loading = self.thumb_req.len() + self.full_req.len();
-            if loading > 0 {
-                s += &tf!(" · caricamento {loading}", " · loading {loading}");
-            }
-            ui.label(egui::RichText::new(s).color(theme::TEXT_DIM()));
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.label(egui::RichText::new(&self.status).color(theme::TEXT_DIM()));
-            });
-        });
-    }
-
-    // ----- folders panel ----------------------------------------------------------------------
-
-    fn folders_panel(&mut self, ui: &mut Ui) {
-        let mut open: Option<PathBuf> = None;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.add_space(6.0);
-            if let Some(folder) = self.folder.clone() {
-                ui.label(egui::RichText::new(tx!("CARTELLA", "FOLDER")).small().color(theme::TEXT_DIM()));
-                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| folder.display().to_string());
-                ui.label(egui::RichText::new(name).strong()).on_hover_text(folder.display().to_string());
-                if let Some(parent) = folder.parent()
-                    && ui.selectable_label(false, tx!("..   Cartella superiore", "..   Parent folder")).clicked()
-                {
-                    open = Some(parent.to_path_buf());
-                }
-                for d in self.subdirs.clone() {
-                    let n = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let r = ui.selectable_label(false, format!("{n}/"));
-                    if r.clicked() {
-                        open = Some(d.clone());
-                    }
-                    self.context_menu(&r, |a| a.folder_menu(&d));
-                }
-                ui.add_space(14.0);
-            }
-            if let Some(c) = &self.collection {
-                ui.label(egui::RichText::new(tx!("COLLEZIONE", "COLLECTION")).small().color(theme::TEXT_DIM()));
-                ui.label(egui::RichText::new(c).strong());
-                ui.add_space(14.0);
-            }
-            self.saved_searches_panel(ui);
-            ui.add_space(14.0);
-            ui.label(egui::RichText::new(tx!("RECENTI", "RECENT")).small().color(theme::TEXT_DIM()));
-            for r in self.prefs.recent.clone() {
-                let n = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.display().to_string());
-                let current = self.folder.as_ref() == Some(&r);
-                let resp = ui.selectable_label(current, n).on_hover_text(r.display().to_string());
-                if resp.clicked() {
-                    open = Some(r.clone());
-                }
-                self.context_menu(&resp, |a| a.folder_menu(&r));
-            }
-        });
-        if let Some(p) = open {
-            self.open_folder(p, None);
-        }
-    }
-
-    fn left_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::bottom("sortmgr").resizable(false).frame(Frame::new()).show(ui, |ui| {
-            self.days_panel(ui);
-            self.sort_manager(ui);
-        });
-        self.folders_panel(ui);
-    }
-
-    // ----- info panel -------------------------------------------------------------------------
-
-    fn right_panel(&mut self, ui: &mut Ui) {
-        self.right_tabs(ui);
-        match self.metaui.tab {
-            metaui::RightTab::Info => self.info_panel(ui),
-            metaui::RightTab::Metadata => self.metadata_tab(ui),
-            metaui::RightTab::Keywords => self.keywords_tab(ui),
-            metaui::RightTab::Map => self.map_tab(ui),
-        }
+        self.toolbar(ui);
+        ui.add_space(2.0);
+        self.path_bar(ui);
     }
 
     fn info_panel(&mut self, ui: &mut Ui) {
@@ -1311,7 +1150,8 @@ impl App {
     fn grid(&mut self, ui: &mut Ui) {
         // Right-click in the empty space around the photos; registered first so the cells win.
         let bg = ui.interact(ui.max_rect(), ui.id().with("grid-bg"), Sense::click());
-        if self.view.is_empty() {
+        let has_dirs = self.prefs.show_dirs && self.folder.is_some() && !self.subdirs.is_empty();
+        if self.view.is_empty() && !has_dirs {
             self.context_menu(&bg, Self::grid_menu);
             self.empty_message(ui);
             return;
@@ -1322,12 +1162,16 @@ impl App {
         let width = ui.available_width();
         let cols = (((width - gap) / (cell + gap)).floor() as usize).max(1);
         self.grid_cols = cols;
-        let rows = self.view.len().div_ceil(cols);
+        // Subfolders first, as cells (Bridge's "Show folders").
+        let dirs: Vec<PathBuf> = if self.prefs.show_dirs && self.folder.is_some() { self.subdirs.clone() } else { Vec::new() };
+        let nf = dirs.len();
+        let rows = (nf + self.view.len()).div_ceil(cols);
+        let mut open_dir: Option<PathBuf> = None;
         let row_h = cell + label_h + gap;
         let mut area = ScrollArea::vertical().auto_shrink(false);
         if self.scroll_grid {
             self.scroll_grid = false;
-            let top = (self.cursor / cols) as f32 * row_h;
+            let top = ((self.cursor + nf) / cols) as f32 * row_h;
             let vh = self.grid_view_h.max(row_h);
             let mut off = self.grid_offset;
             if top < off {
@@ -1346,7 +1190,7 @@ impl App {
             let pre_end = (range.end + 2).min(rows);
             for r in range.start..pre_end {
                 for c in 0..cols {
-                    if let Some(&idx) = self.view.get(r * cols + c) {
+                    if let Some(&idx) = (r * cols + c).checked_sub(nf).and_then(|p| self.view.get(p)) {
                         self.want_thumb(idx);
                     }
                 }
@@ -1354,11 +1198,37 @@ impl App {
             for r in range {
                 let (row_rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
                 for c in 0..cols {
-                    let pos = r * cols + c;
+                    let k = r * cols + c;
+                    let rect = Rect::from_min_size(row_rect.min + vec2(left_pad + c as f32 * (cell + gap), gap / 2.0), vec2(cell, cell + label_h));
+                    if k < nf {
+                        let d = dirs[k].clone();
+                        let resp = ui.interact(rect, ui.id().with(("dir", k)), Sense::click());
+                        self.paint_folder_cell(ui, rect, &d, resp.hovered());
+                        if resp.double_clicked() {
+                            open_dir = Some(d.clone());
+                        }
+                        if resp.dnd_hover_payload::<PhotoDrag>().is_some() {
+                            ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
+                        }
+                        if resp.dnd_release_payload::<PhotoDrag>().is_some() {
+                            // Dropped photos: move (Alt/Option: copy), like Bridge.
+                            let copy = ui.input(|i| i.modifiers.alt);
+                            self.transfer_targets(&d, copy);
+                        }
+                        let dd = d.clone();
+                        self.context_menu(&resp, |a| a.folder_menu(&dd));
+                        continue;
+                    }
+                    let pos = k - nf;
                     let Some(&idx) = self.view.get(pos) else { break };
                     visible.insert(idx);
-                    let rect = Rect::from_min_size(row_rect.min + vec2(left_pad + c as f32 * (cell + gap), gap / 2.0), vec2(cell, cell + label_h));
-                    let resp = ui.interact(rect, ui.id().with(("cell", idx)), Sense::click());
+                    let resp = ui.interact(rect, ui.id().with(("cell", idx)), Sense::click_and_drag());
+                    if resp.drag_started() && !self.selection.contains(&idx) {
+                        self.cursor = pos;
+                        self.selection = [idx].into();
+                        self.anchor = Some(pos);
+                    }
+                    resp.dnd_set_drag_payload(PhotoDrag);
                     self.paint_cell(ui, rect, idx, pos == self.cursor, resp.hovered());
                     if resp.secondary_clicked() && !self.selection.contains(&idx) {
                         // Right-click on an unselected photo selects it, as in Finder and Bridge.
@@ -1378,36 +1248,46 @@ impl App {
         self.grid_offset = out.state.offset.y;
         self.grid_view_h = out.inner_rect.height();
         self.context_menu(&bg, Self::grid_menu);
+        if let Some(d) = open_dir {
+            self.open_folder(d, None);
+            return;
+        }
         if let Some((pos, double)) = clicked {
-            let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-            if cmd {
-                self.cursor = pos;
-                let idx = self.view[pos];
-                if !self.selection.remove(&idx) {
-                    self.selection.insert(idx);
-                }
-                self.anchor = Some(pos);
-            } else {
-                self.move_cursor(pos as isize, shift);
-            }
-            if double {
-                let idx = self.view[pos];
-                if let Some(members) = self.stack_members.get(&idx).cloned() {
-                    // Open the stack: show its photos side by side.
-                    self.stacks = false;
-                    self.rebuild_view();
-                    self.selection = members.into_iter().take(4).collect();
-                    if let Some(p) = self.view.iter().position(|&i| i == idx) {
-                        self.cursor = p;
-                    }
-                    self.mode = Mode::Compare;
-                } else {
-                    self.mode = Mode::Viewer;
-                }
-                self.scroll_strip = true;
-            }
+            self.click_photo(ui, pos, double);
         }
         self.evict_thumbs(&visible);
+    }
+
+    /// Click on the photo at `pos` of the view: select (Cmd toggles, Shift extends); double-click
+    /// opens it, or opens the stack side by side.
+    pub(super) fn click_photo(&mut self, ui: &Ui, pos: usize, double: bool) {
+        let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if cmd {
+            self.cursor = pos;
+            let idx = self.view[pos];
+            if !self.selection.remove(&idx) {
+                self.selection.insert(idx);
+            }
+            self.anchor = Some(pos);
+        } else {
+            self.move_cursor(pos as isize, shift);
+        }
+        if double {
+            let idx = self.view[pos];
+            if let Some(members) = self.stack_members.get(&idx).cloned() {
+                // Open the stack: show its photos side by side.
+                self.stacks = false;
+                self.rebuild_view();
+                self.selection = members.into_iter().take(4).collect();
+                if let Some(p) = self.view.iter().position(|&i| i == idx) {
+                    self.cursor = p;
+                }
+                self.mode = Mode::Compare;
+            } else {
+                self.mode = Mode::Viewer;
+            }
+            self.scroll_strip = true;
+        }
     }
 
     fn paint_cell(&self, ui: &Ui, rect: Rect, idx: usize, is_cursor: bool, hovered: bool) {
@@ -1825,19 +1705,17 @@ impl eframe::App for App {
         if chrome {
             egui::Panel::top("top").frame(bar(theme::CHROME())).show(ui, |ui| self.top_bar(ui));
             egui::Panel::bottom("status").frame(bar(theme::CHROME())).show(ui, |ui| self.status_bar(ui));
-            if self.prefs.show_folders {
-                egui::Panel::left("folders").resizable(true).default_size(220.0).size_range(150.0..=420.0).frame(bar(theme::PANEL())).show(ui, |ui| self.left_panel(ui));
-            }
-            if self.prefs.show_info {
-                egui::Panel::right("info").resizable(true).default_size(280.0).size_range(200.0..=480.0).frame(bar(theme::PANEL())).show(ui, |ui| self.right_panel(ui));
-            }
+            self.side_panels(ui);
             if self.mode != Mode::Grid && !self.view.is_empty() {
                 egui::Panel::bottom("filmstrip").exact_size(96.0).frame(bar(theme::PANEL())).show(ui, |ui| self.filmstrip(ui));
             }
         }
         egui::CentralPanel::default().frame(Frame::new().fill(theme::CANVAS()).inner_margin(Margin::same(if self.mode == Mode::Grid { 4 } else { 0 }))).show(ui, |ui| {
             match self.mode {
-                Mode::Grid => self.grid(ui),
+                Mode::Grid => match self.prefs.grid_style {
+                    layout::GridStyle::Thumbs => self.grid(ui),
+                    style => self.list_view(ui, style),
+                },
                 Mode::Viewer => self.viewer(ui),
                 Mode::Compare => self.compare(ui),
             }

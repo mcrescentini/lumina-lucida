@@ -175,13 +175,46 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
             "tab.info" | "tab.metadata" | "tab.keywords" | "tab.map" => {
-                self.prefs.show_info = true;
-                self.metaui.tab = match id {
-                    "tab.metadata" => super::metaui::RightTab::Metadata,
-                    "tab.keywords" => super::metaui::RightTab::Keywords,
-                    "tab.map" => super::metaui::RightTab::Map,
-                    _ => super::metaui::RightTab::Info,
-                };
+                let p = super::layout::Pane::from_id(&id[4..]).ok_or("tab")?;
+                self.focus_pane(p);
+            }
+            "pane" => {
+                let p = super::layout::Pane::from_id(arg).ok_or_else(|| tf!("pannello sconosciuto: {arg}", "unknown panel: {arg}"))?;
+                self.prefs.layout.toggle(p);
+                if self.prefs.layout.contains(p) {
+                    self.focus_pane(p);
+                }
+            }
+            "nav.back" | "nav.forward" => {
+                let (from, to) = if id == "nav.back" { (&mut self.nav.back, &mut self.nav.forward) } else { (&mut self.nav.forward, &mut self.nav.back) };
+                if let Some(d) = from.pop() {
+                    if let Some(cur) = self.folder.clone() {
+                        to.push(cur);
+                    }
+                    self.nav.navigating = true;
+                    self.open_folder(d, None);
+                    self.nav.navigating = false;
+                }
+            }
+            "nav.up" => {
+                if let Some(p) = self.folder.as_ref().and_then(|f| f.parent()).map(std::path::Path::to_path_buf) {
+                    let from = self.folder.clone();
+                    self.open_folder(p, from);
+                }
+            }
+            "workspace.reset" => {
+                let all: Vec<_> = super::workspace::builtin().into_iter().chain(self.prefs.workspaces.clone()).collect();
+                if let Some(w) = all.iter().find(|w| w.name == self.prefs.workspace_name).cloned() {
+                    self.apply_workspace(&w);
+                } else {
+                    self.prefs.layout = super::layout::PanelLayout::default();
+                }
+            }
+            "export.run" => {
+                let n: usize = arg.parse().map_err(|_| "export.run <n>")?;
+                let p = self.prefs.export_presets.get(n).cloned().ok_or("preset")?;
+                self.prefs.export = p.opts;
+                self.output.open = Some(super::outputui::Task::Export);
             }
             "iptc.set" => {
                 let (field, text) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -346,6 +379,16 @@ impl App {
                 self.status = tx!("Rapporto diagnostico copiato negli appunti: incollalo nella segnalazione", "Diagnostic report copied to the clipboard: paste it into your report").into();
             }
             "recent.none" => {}
+            "style" => {
+                self.prefs.grid_style = match arg {
+                    "details" => super::layout::GridStyle::Details,
+                    "list" => super::layout::GridStyle::List,
+                    _ => super::layout::GridStyle::Thumbs,
+                };
+                self.mode = Mode::Grid;
+                self.scroll_grid = true;
+            }
+            "dirs" => self.prefs.show_dirs = !self.prefs.show_dirs,
             "export.preset" => {
                 let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;
                 let p = self.prefs.export_presets.get(n).cloned().ok_or("preset")?;
@@ -357,7 +400,10 @@ impl App {
                 let t = self.metaui.templates.get(n).cloned().ok_or("template")?;
                 self.apply_iptc(t.edits);
             }
-            "reload" => self.reload_folder(None),
+            "reload" => {
+                self.nav.forget_children();
+                self.reload_folder(None);
+            }
             "reveal.folder" => {
                 if let Some(f) = self.folder.clone() {
                     super::metaui::open_in_os(&f);
