@@ -23,6 +23,7 @@ pub use files::extract_archive as extract_archive_for_tests;
 mod outputui;
 mod search;
 mod view;
+mod workspace;
 
 use crate::catalog::{self, Item};
 use crate::decode::{FullData, ThumbData};
@@ -63,6 +64,8 @@ struct Prefs {
     light_theme: bool,
     /// Convert photos to the monitor profile (on by default).
     monitor_color: bool,
+    workspaces: Vec<workspace::Workspace>,
+    shortcuts: Vec<workspace::Shortcut>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,6 +136,8 @@ impl Default for Prefs {
             export: crate::output::ExportOptions::default(),
             light_theme: false,
             monitor_color: true,
+            workspaces: Vec::new(),
+            shortcuts: Vec::new(),
         }
     }
 }
@@ -218,6 +223,9 @@ pub struct App {
     about_open: bool,
     /// Items whose RAW was (or is being) developed automatically.
     developed: HashSet<usize>,
+    stacks: bool,
+    stack_members: HashMap<usize, Vec<usize>>,
+    workspace: workspace::WorkspaceUi,
     displays: Vec<crate::display::Display>,
     display_rx: Option<std::sync::mpsc::Receiver<crate::display::Detection>>,
     display_now: Option<(u32, u64)>,
@@ -248,6 +256,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
         prefs.recent.retain(|p| p.is_dir());
+        let mut seen = HashSet::new();
+        prefs.recent = prefs.recent.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).filter(|p| seen.insert(p.clone())).collect();
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_theme(&cc.egui_ctx, prefs.light_theme);
         let (hay_tx, hay_rx) = crossbeam_channel::unbounded();
@@ -293,6 +303,9 @@ impl App {
             script_selecting: false,
             about_open: false,
             developed: HashSet::new(),
+            stacks: false,
+            stack_members: HashMap::new(),
+            workspace: workspace::WorkspaceUi::default(),
             displays: Vec::new(),
             display_rx: crate::display::detect_async(),
             display_now: None,
@@ -338,6 +351,9 @@ impl App {
     }
 
     fn open_folder(&mut self, dir: PathBuf, select: Option<PathBuf>) {
+        // One spelling per folder (relative paths, symlinks), so recents never repeat.
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let select = select.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
         let scan = match catalog::scan(&dir) {
             Ok(s) => s,
             Err(e) => {
@@ -395,6 +411,7 @@ impl App {
         self.grid_offset = 0.0;
         self.status.clear();
         self.start_indexing();
+        self.run_hook("on_open_folder");
     }
 
     fn passes_filter(&self, idx: usize) -> bool {
@@ -412,7 +429,7 @@ impl App {
     }
 
     fn filter_active(&self) -> bool {
-        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some() || !self.quick.trim().is_empty()
+        self.min_rating != 0 || self.label_filter.is_some() || self.tag_filter || self.kind_filter != KindFilter::All || self.day_filter.is_some() || !self.quick.trim().is_empty() || self.stacks
     }
 
     /// Recomputes the filtered list, keeping the cursor on the same item when it is still visible.
@@ -426,6 +443,14 @@ impl App {
             Sort::Modified => view.sort_by(|a, b| self.items[*a].modified.cmp(&self.items[*b].modified).then(a.cmp(b))),
             Sort::Rating => view.sort_by(|a, b| meta(b).rating.cmp(&meta(a).rating).then(a.cmp(b))),
             Sort::Label => view.sort_by_key(|i| (meta(i).label.map_or(99, |l| l as u8), *i)),
+        }
+        if self.stacks {
+            // One photo per burst: the others of the stack are hidden behind it.
+            self.stack_members = self.compute_stacks(&view);
+            let hidden: HashSet<usize> = self.stack_members.iter().flat_map(|(lead, m)| m.iter().copied().filter(move |i| i != lead)).collect();
+            view.retain(|i| !hidden.contains(i));
+        } else {
+            self.stack_members.clear();
         }
         self.view = view;
         self.cursor = current.and_then(|c| self.view.iter().position(|&i| i == c)).unwrap_or(0).min(self.view.len().saturating_sub(1));
@@ -569,6 +594,9 @@ impl App {
         let n = targets.len();
         if self.filter_active() || matches!(self.prefs.sort, Sort::Rating | Sort::Label) {
             self.rebuild_view();
+        }
+        if change.rating.is_some() || change.label.is_some() {
+            self.run_hook("on_rating");
         }
         if self.prefs.auto_advance && n == 1 {
             self.move_cursor(self.cursor as isize + 1, false);
@@ -716,6 +744,9 @@ impl App {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.custom_keys(ctx) {
             return;
         }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -940,6 +971,10 @@ impl App {
                 self.scroll_strip = true;
             }
             ui.separator();
+            self.workspace_menu(ui);
+        });
+        // Second row: filters, sorting, thumbnail size.
+        ui.horizontal_wrapped(|ui| {
             ui.label("Stelle:");
             let mut changed = false;
             let mut counts = [0usize; 7];
@@ -980,6 +1015,10 @@ impl App {
                 }
             });
             changed |= kind != self.kind_filter;
+            if ui.selectable_label(self.stacks, "Pile").on_hover_text("Raggruppa le raffiche (scatti a meno di 1 s): una foto per pila").clicked() {
+                self.stacks = !self.stacks;
+                changed = true;
+            }
             if changed {
                 self.rebuild_view();
                 self.select_only_cursor();
@@ -1259,7 +1298,19 @@ impl App {
                 self.move_cursor(pos as isize, shift);
             }
             if double {
-                self.mode = Mode::Viewer;
+                let idx = self.view[pos];
+                if let Some(members) = self.stack_members.get(&idx).cloned() {
+                    // Open the stack: show its photos side by side.
+                    self.stacks = false;
+                    self.rebuild_view();
+                    self.selection = members.into_iter().take(4).collect();
+                    if let Some(p) = self.view.iter().position(|&i| i == idx) {
+                        self.cursor = p;
+                    }
+                    self.mode = Mode::Compare;
+                } else {
+                    self.mode = Mode::Viewer;
+                }
                 self.scroll_strip = true;
             }
         }
@@ -1290,6 +1341,11 @@ impl App {
             p.text(img_area.center(), Align2::CENTER_CENTER, "Non leggibile", FontId::proportional(11.0), theme::TEXT_DIM());
         } else {
             p.rect_filled(img_area.shrink(side * 0.18), CornerRadius::same(4), theme::FIELD());
+        }
+        if let Some(m) = self.stack_members.get(&idx) {
+            let badge = Rect::from_min_size(pos2(img_area.right() - 34.0, img_area.top() + 4.0), vec2(30.0, 15.0));
+            p.rect_filled(badge, CornerRadius::same(3), theme::ACCENT());
+            p.text(badge.center(), Align2::CENTER_CENTER, format!("×{}", m.len()), FontId::proportional(10.0), Color32::WHITE);
         }
         if item.other.as_deref().is_some_and(catalog::is_video) {
             let badge = Rect::from_min_size(img_area.min + vec2(4.0, 4.0), vec2(40.0, 15.0));
@@ -1564,6 +1620,7 @@ impl eframe::App for App {
         self.scripts_window(&ctx);
         self.hot_folder_tick(&ctx);
         self.about_window(&ctx);
+        self.shortcuts_window(&ctx);
         self.sync_display(&ctx);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let chrome = !(fullscreen && self.mode != Mode::Grid);

@@ -330,6 +330,9 @@ impl App {
             if ui.button("Script…").clicked() {
                 self.auto.scripts_open = true;
             }
+            if ui.button("Scorciatoie da tastiera…").clicked() {
+                self.workspace.shortcuts_open = true;
+            }
             let hot = self.auto.hot.is_some();
             if ui.selectable_label(hot, "Cartella attiva (tethering)").on_hover_text("I nuovi scatti salvati nella cartella compaiono subito").clicked() {
                 self.toggle_hot_folder();
