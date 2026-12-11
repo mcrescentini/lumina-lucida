@@ -803,6 +803,7 @@ impl App {
                 s += &tf!(" · caricamento {loading}", " · loading {loading}");
             }
             ui.label(RichText::new(s).color(theme::TEXT_DIM()));
+            self.output_progress_ui(ui);
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (style, icon, tip) in [(GridStyle::List, Icon::List, tx!("Elenco", "List")), (GridStyle::Details, Icon::Details, tx!("Dettagli", "Details")), (GridStyle::Thumbs, Icon::Grid, tx!("Miniature", "Thumbnails"))] {

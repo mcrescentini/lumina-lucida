@@ -290,6 +290,8 @@ impl App {
         };
         let total = items.len();
         let c = ctx.clone();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.output.cancel = cancel.clone();
         self.status = tf!("Esportazione di {total} foto…", "Exporting {total} photos…");
         self.run_output(ctx, move |tx| {
             let mut last = None;
@@ -297,6 +299,10 @@ impl App {
             let mut skipped = 0;
             let mut written = 0;
             for (i, it) in items.iter().enumerate() {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = tx.send(Msg::Note(tf!("interrotta dopo {i} di {total}", "stopped after {i} of {total}")));
+                    break;
+                }
                 let _ = tx.send(Msg::Progress(i, total));
                 c.request_repaint();
                 let Some(dest) = o.dest_for(it, asked.as_deref()) else { continue };

@@ -35,6 +35,8 @@ pub struct OutputUi {
     progress: Option<(usize, usize)>,
     result: Option<(String, Option<PathBuf>)>,
     notes: Vec<String>,
+    /// Set to stop the running export after the current photo.
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for OutputUi {
@@ -50,6 +52,7 @@ impl Default for OutputUi {
             progress: None,
             result: None,
             notes: Vec::new(),
+            cancel: Default::default(),
         }
     }
 }
@@ -72,6 +75,15 @@ impl App {
             let _ = tx.send(Msg::Done(r, n));
             ctx.request_repaint();
         });
+    }
+
+    /// Progress of a background job in the status bar, with a stop button.
+    pub(super) fn output_progress_ui(&mut self, ui: &mut egui::Ui) {
+        let Some((a, b)) = self.output.progress else { return };
+        if ui.small_button("×").on_hover_text(tx!("Interrompi l'esportazione", "Stop the export")).clicked() {
+            self.output.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).desired_width(120.0).text(format!("{a}/{b}")));
     }
 
     pub(super) fn print(&mut self, ctx: &egui::Context) {
@@ -165,7 +177,12 @@ impl App {
             ui.label(RichText::new(vars::help()).small().color(theme::TEXT_DIM())).on_hover_text(tx!("Variabili per Rinomina, Filigrana e didascalie", "Variables for Rename, Watermark and captions"));
             ui.separator();
             if let Some((a, b)) = self.output.progress {
-                ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).text(format!("{a}/{b}")));
+                ui.horizontal(|ui| {
+                    ui.add(egui::ProgressBar::new(a as f32 / b.max(1) as f32).desired_width(ui.available_width() - 90.0).text(format!("{a}/{b}")));
+                    if ui.button(tx!("Interrompi", "Stop")).clicked() {
+                        self.output.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
             }
             if let Some((msg, path)) = &self.output.result {
                 ui.label(msg);
