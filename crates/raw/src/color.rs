@@ -168,6 +168,8 @@ pub struct ColorInfo {
     pub as_shot_neutral: Option<[f64; 3]>,
     /// AsShotWhiteXY.
     pub as_shot_white_xy: Option<[f64; 2]>,
+    /// DNG ProfileHueSatMap, one per calibration (same order), or empty.
+    pub hue_sat: Vec<crate::huesat::HueSatMap>,
 }
 
 fn lerp_mat(a: &Mat3, b: &Mat3, g: f64) -> Mat3 {
@@ -217,6 +219,17 @@ impl ColorInfo {
         let ab = diag(self.analog_balance.unwrap_or([1.0; 3]));
         let abcc = mul(&ab, &cc);
         Some((mul(&abcc, &cm), fm, abcc))
+    }
+
+    /// The hue / saturation map for the white `neutral` (interpolated like the matrices), `None`
+    /// when the profile has none or it changes nothing.
+    pub fn hue_sat_at(&self, neutral: [f64; 3]) -> Option<crate::huesat::HueSatMap> {
+        let m = match self.hue_sat.as_slice() {
+            [a] => a.clone(),
+            [a, b] => crate::huesat::HueSatMap::blend(a, b, self.weight(cct(self.neutral_to_xy(neutral))))?,
+            _ => return None,
+        };
+        (!m.is_identity()).then_some(m)
     }
 
     /// Chromaticity of the white whose camera coordinates are `neutral`,

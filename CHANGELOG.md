@@ -6,6 +6,8 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+## 0.2.0 – 2026-12-12
+
 ### Added
 - **Send to servers** (File → Send to, right-click → Send to): FTP, FTPS (TLS) and SFTP (password
   or SSH key) profiles in *Upload servers…*; send the original (optionally with RAW and XMP
@@ -23,6 +25,16 @@ All notable changes to Lucida are listed here. The format follows
   file other programs (Photo Mechanic, Lightroom…) can load.
 - New IPTC fields: caption writer, organisations shown, copyright status, digital source type
   (caption writer also in IPTC-IIM).
+
+### Fixed
+
+- Fujifilm RAF: photos shot in portrait are shown upright (the orientation is read from the RAF).
+- Fujifilm compressed RAF (e.g. X100F): instead of "not supported", the RAW is developed by
+  macOS's own RAW engine when Lucida's decoder can't read it (D, small-preview view, export).
+- Thumbnails cached with a wrong orientation are made again.
+- DNG development (DJI drones and others): the camera profile's tone curve and hue/saturation map
+  are applied, and so is the lens vignetting correction (OpcodeList3 GainMap). DJI DNGs were flat,
+  dull and dark in the corners.
 
 ## 0.1.1 – 2026-12-12
 

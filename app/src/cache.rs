@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use crate::decode::{self, Rgb, ThumbData};
 
-/// File layout: `LTH1`, orientation byte, then a baseline JPEG.
-const MAGIC: &[u8; 4] = b"LTH1";
+/// File layout: `LTH2`, orientation byte, then a baseline JPEG. (`LTH1` files were written before
+/// the RAF orientation was read: theirs can be wrong, so they are decoded again.)
+const MAGIC: &[u8; 4] = b"LTH2";
 
 pub fn default_dir() -> Option<PathBuf> {
     crate::paths::cache_dir().map(|d| d.join("thumbs"))

@@ -163,6 +163,9 @@ pub struct Sensor {
     pub baseline_exposure: f64,
     /// DNG OpcodeList2 gain maps (lens shading), applied to the normalized data.
     pub gain_maps: Vec<crate::opcodes::GainMap>,
+    /// DNG OpcodeList3 gain maps (lens vignetting, e.g. DJI drones), applied to the demosaiced
+    /// camera RGB; positions relative to the active area.
+    pub gain_maps_rgb: Vec<crate::opcodes::GainMap>,
     /// The camera profile's default tone curve (like DNG ProfileToneCurve): increasing `[input,
     /// output]` pairs in linear ProPhoto, applied per channel after the colour conversion and
     /// exposure. Below the first point the curve is a line through 0; empty: no curve.

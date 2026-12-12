@@ -352,12 +352,23 @@ pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
         }
     }
 
+    apply_rgb_gain_maps(s, &mut rgb, band);
+
     // Camera → ProPhoto, exposure, Dehaze, Shadows / Highlights / Clarity / Texture and the black
     // point, the look's (or the profile's) tone curve, gamma 1.8, 16 bits.
     let y_row = color::rgb_to_xyz(color::ROMM, color::D50_XY)[1].map(|v| v as f32);
     let lum = |v: &[f32; 3]| y_row[0] * v[0] + y_row[1] * v[1] + y_row[2] * v[2];
     // Monochrome: the one sample, grey; no colour matrix.
-    let pro = |p: &[f32]| if mono { [grey_gain * p[0]; 3] } else { [0, 1, 2].map(|k| out_m[k][0] * p[0] + out_m[k][1] * p[1] + out_m[k][2] * p[2]) };
+    // The profile's hue / saturation map (DNG ProfileHueSatMap), unless a camera look replaces
+    // the profile.
+    let hue_sat = if mono || look.is_some() { None } else { s.color.hue_sat_at(neutral) };
+    let pro = |p: &[f32]| {
+        if mono {
+            return [grey_gain * p[0]; 3];
+        }
+        let v = [0, 1, 2].map(|k| out_m[k][0] * p[0] + out_m[k][1] * p[1] + out_m[k][2] * p[2]);
+        hue_sat.as_ref().map_or(v, |m| m.apply(v))
+    };
     let haze = Haze::new(w, h, |i| pro(&rgb[i * 3..i * 3 + 3]), opts.tone.dehaze);
     // Linear ProPhoto of pixel `i` after Dehaze.
     let linear = |i: usize, p: &[f32]| {
@@ -472,6 +483,37 @@ fn gain_row(s: &Sensor, y: usize, x0: usize, w: usize, k: usize) -> Option<Vec<f
     out
 }
 
+/// OpcodeList3 gain maps on the demosaiced (crop-sized) camera RGB. Map points are placed relative
+/// to the active area, like OpcodeList2's.
+fn apply_rgb_gain_maps(s: &Sensor, rgb: &mut [f32], band: usize) {
+    let (a, c) = (s.active, s.crop);
+    if s.gain_maps_rgb.is_empty() || a.width == 0 || a.height == 0 || c.x < a.x || c.y < a.y {
+        return;
+    }
+    let (w, ox, oy) = (c.width, c.x - a.x, c.y - a.y);
+    par::chunks_mut(rgb, band * w * 3, |b, chunk| {
+        for (r, row) in chunk.chunks_exact_mut(w * 3).enumerate() {
+            let ay = oy + b * band + r;
+            let rv = (ay as f64 + 0.5) / a.height as f64;
+            for m in &s.gain_maps_rgb {
+                if ay < m.top || ay >= m.bottom || !(ay - m.top).is_multiple_of(m.row_pitch) {
+                    continue;
+                }
+                for k in m.plane..m.plane.saturating_add(m.planes).min(3) {
+                    let gains = m.row(rv, k - m.plane);
+                    for i in 0..w {
+                        let ax = ox + i;
+                        if m.covers(ax, ay) {
+                            let v = &mut row[i * 3 + k];
+                            *v = (*v * m.at(&gains, (ax as f64 + 0.5) / a.width as f64)).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Linear 0..1 → gamma-1.8 16-bit code. Tabulated over `s = sqrt(v)`, where
 /// the curve `s^(2/1.8)` is smooth down to 0, with linear interpolation
 /// (error below 0.2 code values).
@@ -535,7 +577,8 @@ pub(crate) fn tone(curve: &[[f32; 2]], v: f32) -> f32 {
     }
     let i = curve.partition_point(|p| p[0] <= v).clamp(1, curve.len() - 1);
     let ([x0, y0], [x1, y1]) = (curve[i - 1], curve[i]);
-    let f = (v.log2() - x0.log2()) / (x1.log2() - x0.log2());
+    // Log steps suit sparse curves; a segment from 0 (DNG ProfileToneCurve starts at 0, 0) has none.
+    let f = if x0 > 0.0 { (v.log2() - x0.log2()) / (x1.log2() - x0.log2()) } else { (v - x0) / (x1 - x0) };
     y0 + (y1 - y0) * f
 }
 
@@ -628,6 +671,15 @@ mod tests {
         assert_eq!(lut.encode(-1.0), 0);
         assert_eq!(lut.encode(2.0), 65535);
         assert_eq!(lut.encode(f32::NAN), 0);
+    }
+
+    #[test]
+    fn tone_curve_from_zero_interpolates_linearly() {
+        // DNG ProfileToneCurve starts at (0, 0): the first segment has no log scale.
+        let c = [[0.0, 0.0], [0.5, 0.25], [1.0, 1.0]];
+        assert!((tone(&c, 0.25) - 0.125).abs() < 1e-6);
+        assert!(tone(&c, 0.0001).is_finite());
+        assert_eq!(tone(&c, 1.0), 1.0);
     }
 
     #[test]

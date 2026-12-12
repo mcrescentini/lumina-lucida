@@ -187,6 +187,11 @@ fn preview_exif(bytes: &[u8]) -> (Option<u16>, Option<String>, Option<String>) {
     (orientation, t.tag_ascii(&ifd0, tag::MAKE), t.tag_ascii(&ifd0, tag::MODEL))
 }
 
+/// The EXIF orientation of a RAF (from its preview JPEG).
+pub(crate) fn orientation(bytes: &[u8]) -> Option<u16> {
+    preview_exif(bytes).0
+}
+
 /// The model name in the RAF header (bytes 28..60).
 fn header_model(bytes: &[u8]) -> Option<String> {
     let b = bytes.get(28..60)?;
@@ -301,6 +306,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Sensor> {
         orientation: orientation.unwrap_or(1),
         baseline_exposure,
         gain_maps: Vec::new(),
+        gain_maps_rgb: Vec::new(),
         tone_curve: Vec::new(),
         black_point: 0.0,
         warnings,
@@ -310,6 +316,16 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Sensor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orientation_comes_from_the_preview_jpeg() {
+        let mut spec = crate::testgen::RafSpec::new(8, 8, vec![2000; 64], vec![1, 0, 2, 1]);
+        spec.orientation = 6;
+        let raf = spec.build();
+        assert_eq!(crate::orientation(&raf), Some(6));
+        spec.orientation = 1;
+        assert_eq!(crate::orientation(&spec.build()), Some(1));
+    }
 
     #[test]
     fn lsb_first_12_bit() {

@@ -36,15 +36,21 @@ fn triple(t: &Tiff, ifd: &Ifd, tg: u16) -> Option<[f64; 3]> {
 /// Colour calibration from IFD0.
 pub(crate) fn color_info(t: &Tiff, ifd0: &Ifd) -> ColorInfo {
     let mut cal = Vec::new();
-    for (cm, cc, fm, ill, default_t) in [
-        (tag::COLOR_MATRIX_1, tag::CAMERA_CALIBRATION_1, tag::FORWARD_MATRIX_1, tag::CALIBRATION_ILLUMINANT_1, 2856.0),
-        (tag::COLOR_MATRIX_2, tag::CAMERA_CALIBRATION_2, tag::FORWARD_MATRIX_2, tag::CALIBRATION_ILLUMINANT_2, 6504.0),
+    let dims = t.tag_uints(ifd0, tag::PROFILE_HUE_SAT_MAP_DIMS);
+    // Gamma-encoded value indexing is not implemented: only maps without value divisions then.
+    let sat_ok = t.tag_uint(ifd0, tag::PROFILE_HUE_SAT_MAP_ENCODING).unwrap_or(0) == 0 || dims.get(2).is_none_or(|v| *v <= 1);
+    let hue_sat = |tg| sat_ok.then(|| crate::huesat::HueSatMap::new(&dims, &t.tag_floats(ifd0, tg))).flatten();
+    let mut maps = Vec::new();
+    for (cm, cc, fm, ill, default_t, hs) in [
+        (tag::COLOR_MATRIX_1, tag::CAMERA_CALIBRATION_1, tag::FORWARD_MATRIX_1, tag::CALIBRATION_ILLUMINANT_1, 2856.0, tag::PROFILE_HUE_SAT_MAP_DATA_1),
+        (tag::COLOR_MATRIX_2, tag::CAMERA_CALIBRATION_2, tag::FORWARD_MATRIX_2, tag::CALIBRATION_ILLUMINANT_2, 6504.0, tag::PROFILE_HUE_SAT_MAP_DATA_2),
     ] {
         let Some(color_matrix) = matrix(t, ifd0, cm) else { continue };
         if color::invert(&color_matrix).is_none() {
             continue;
         }
         let temperature = t.tag_uint(ifd0, ill).and_then(color::illuminant_temperature).unwrap_or(default_t);
+        maps.push((temperature, hue_sat(hs)));
         cal.push(Calibration {
             temperature,
             color_matrix,
@@ -53,6 +59,13 @@ pub(crate) fn color_info(t: &Tiff, ifd0: &Ifd) -> ColorInfo {
         });
     }
     cal.sort_by(|a, b| a.temperature.total_cmp(&b.temperature));
+    maps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // One map per calibration; a single-calibration profile may carry just Data1.
+    let hue_sat: Vec<_> = match (maps.as_slice(), cal.len()) {
+        ([(_, Some(a)), (_, Some(b))], 2) => vec![a.clone(), b.clone()],
+        ([(_, Some(a))], 1) => vec![a.clone()],
+        _ => Vec::new(),
+    };
     if cal.len() == 2 && (cal[0].forward_matrix.is_some() != cal[1].forward_matrix.is_some()) {
         for c in &mut cal {
             c.forward_matrix = None;
@@ -67,6 +80,7 @@ pub(crate) fn color_info(t: &Tiff, ifd0: &Ifd) -> ColorInfo {
         analog_balance: triple(t, ifd0, tag::ANALOG_BALANCE),
         as_shot_neutral: triple(t, ifd0, tag::AS_SHOT_NEUTRAL),
         as_shot_white_xy: white_xy,
+        hue_sat,
     }
 }
 
@@ -126,6 +140,21 @@ fn crop_value(value: f64, name: &str) -> Result<usize> {
 }
 
 /// Decodes a DNG file's raw image and metadata.
+/// The camera profile's tone curve (ProfileToneCurve: x, y pairs in 0..1, increasing x), or none
+/// when it is missing or not a usable curve.
+fn profile_tone_curve(t: &Tiff, ifd0: &Ifd) -> Vec<[f32; 2]> {
+    let v = t.tag_floats(ifd0, tag::PROFILE_TONE_CURVE);
+    if v.len() < 4 || !v.len().is_multiple_of(2) || v.len() > 2 * 8192 {
+        return Vec::new();
+    }
+    let curve: Vec<[f32; 2]> = v.as_chunks::<2>().0.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
+    let ok = curve.iter().all(|p| p.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)))
+        && curve.windows(2).all(|w| w[1][0] > w[0][0])
+        && curve.first().is_some_and(|p| p[0] == 0.0)
+        && curve.last().is_some_and(|p| p[0] == 1.0);
+    if ok { curve } else { Vec::new() }
+}
+
 pub(crate) fn decode(t: &Tiff, limits: &Limits) -> Result<Sensor> {
     let ifds = t.all_ifds();
     let ifd0 = t.ifd_at(t.first_ifd, 0).ok_or_else(|| RawError::malformed("DNG has no IFD0"))?;
@@ -193,13 +222,17 @@ pub(crate) fn decode(t: &Tiff, limits: &Limits) -> Result<Sensor> {
     if scale.len() == 2 && (scale[0] - scale[1]).abs() > 1e-6 {
         warnings.push("non-square pixels (DefaultScale) are not resampled".to_string());
     }
-    // Opcode lists: OpcodeList2 gain maps (lens shading) are applied; everything else is reported.
+    // Opcode lists: gain maps (lens shading) of OpcodeList2 and 3 are applied; everything else is
+    // reported.
     let mut gain_maps = Vec::new();
+    let mut gain_maps_rgb = Vec::new();
     for (tg, what) in [(tag::OPCODE_LIST_1, 1), (tag::OPCODE_LIST_2, 2), (tag::OPCODE_LIST_3, 3)] {
         let Some(bytes) = raw.get(tg).and_then(|e| t.raw(e)) else { continue };
         let (maps, skipped) = opcodes::parse(bytes);
         if what == 2 {
             gain_maps = maps;
+        } else if what == 3 {
+            gain_maps_rgb = maps;
         } else if !maps.is_empty() {
             warnings.push(format!("DNG OpcodeList{what}: GainMap is not applied"));
         }
@@ -270,7 +303,8 @@ pub(crate) fn decode(t: &Tiff, limits: &Limits) -> Result<Sensor> {
         orientation: crate::tiff::orientation(t.tag_uint(&ifd0, tag::ORIENTATION)),
         baseline_exposure: if baseline_exposure.is_finite() { baseline_exposure.clamp(-10.0, 10.0) } else { 0.0 },
         gain_maps,
-        tone_curve: Vec::new(),
+        gain_maps_rgb,
+        tone_curve: profile_tone_curve(t, &ifd0),
         black_point: 0.0,
         warnings,
     })

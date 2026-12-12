@@ -71,6 +71,11 @@ pub(crate) mod tag {
     pub const OPCODE_LIST_3: u16 = 51022;
     pub const BASELINE_EXPOSURE_OFFSET: u16 = 51109;
     pub const PROFILE_GAIN_TABLE_MAP: u16 = 52525;
+    pub const PROFILE_HUE_SAT_MAP_DIMS: u16 = 50937;
+    pub const PROFILE_HUE_SAT_MAP_DATA_1: u16 = 50938;
+    pub const PROFILE_HUE_SAT_MAP_DATA_2: u16 = 50939;
+    pub const PROFILE_TONE_CURVE: u16 = 50940;
+    pub const PROFILE_HUE_SAT_MAP_ENCODING: u16 = 51107;
     // CR2 private tag in the raw IFD: slice count, slice width, last slice width.
     pub const CR2_SLICE: u16 = 50752;
 }

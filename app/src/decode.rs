@@ -574,8 +574,7 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
         let previews = lucida_raw::embedded_previews(bytes);
         if previews.is_empty() {
             // No camera preview (some DNGs): develop the sensor data instead.
-            let (rgb, desc) = develop(bytes, want)?;
-            return Ok((rgb, 1, desc));
+            return develop_file(path, bytes, want);
         }
         // Smallest preview that still covers the requested size, else the largest one.
         let pick = previews
@@ -710,17 +709,81 @@ pub fn thumb(path: &Path) -> Result<ThumbData, String> {
 
 /// Develops the RAW sensor data (fallback for files whose preview is missing or too small for 100 %).
 /// `want` limits the size: a thumbnail uses the fast bilinear demosaic.
-pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), String> {
+pub enum DevelopError {
+    /// A RAW variant Lucida's decoder doesn't read yet (e.g. Fujifilm compressed RAF).
+    Unsupported(String),
+    Other(String),
+}
+
+impl From<DevelopError> for String {
+    fn from(e: DevelopError) -> Self {
+        match e {
+            DevelopError::Unsupported(m) => tf!("sviluppo RAW: formato non ancora supportato ({m})", "RAW development: format not supported yet ({m})"),
+            DevelopError::Other(m) => tf!("sviluppo RAW: {m}", "RAW development: {m}"),
+        }
+    }
+}
+
+/// Develops a RAW file; on macOS, a variant Lucida's decoder doesn't read is developed by the
+/// system's RAW engine instead. Returns the pixels, the orientation still to apply, a description.
+pub fn develop_file(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String), String> {
+    match develop(bytes, want) {
+        Ok((rgb, d)) => Ok((rgb, 1, d)),
+        #[cfg(target_os = "macos")]
+        Err(DevelopError::Unsupported(m)) => match develop_system(path) {
+            Ok(rgb) => {
+                // The TIFF carries the RAW's orientation and its decoding applies it already.
+                let desc = format!("RAW sviluppato da macOS {}×{}", rgb.w, rgb.h);
+                Ok((rgb, 1, desc))
+            }
+            Err(e) => {
+                log::warn!("{}: macOS RAW engine: {e}", path.display());
+                Err(DevelopError::Unsupported(m).into())
+            }
+        },
+        Err(e) => {
+            let _ = path;
+            Err(e.into())
+        }
+    }
+}
+
+/// macOS: Apple's RAW engine through `sips` (part of the system, like `curl` for the maps), into a
+/// temporary sRGB TIFF. Upright: the TIFF's orientation tag is applied when it is decoded.
+#[cfg(target_os = "macos")]
+fn develop_system(path: &Path) -> Result<Rgb, String> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("lucida-raw-{}-{n}.tif", std::process::id()));
+    let out = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "tiff", "-m", "/System/Library/ColorSync/Profiles/sRGB Profile.icc"])
+        .arg(path)
+        .arg("--out")
+        .arg(&tmp)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    decode_other(&bytes.map_err(|e| e.to_string())?)
+}
+
+pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), DevelopError> {
     let opts = lucida_raw::DevelopOptions {
         demosaic: if want <= THUMB_PX { lucida_raw::Demosaic::Bilinear } else { lucida_raw::Demosaic::Mhc },
         orient: true,
         limits: lucida_raw::Limits { max_pixels: MAX_PIXELS, max_alloc: MAX_ALLOC, ..Default::default() },
         ..Default::default()
     };
-    let d = lucida_raw::develop(bytes, &opts).map_err(|e| format!("sviluppo RAW: {e:?}"))?;
+    let d = lucida_raw::develop(bytes, &opts).map_err(|e| match e {
+        lucida_raw::RawError::Unsupported(m) => DevelopError::Unsupported(m),
+        e => DevelopError::Other(format!("{e:?}")),
+    })?;
     let (w, h) = (d.width as usize, d.height as usize);
     let prophoto = lucida_cms::Builtin::ProPhotoCompat.profile();
-    let t = lucida_cms::Transform::new(prophoto, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true).map_err(|e| format!("{e:?}"))?;
+    let t = lucida_cms::Transform::new(prophoto, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true).map_err(|e| DevelopError::Other(format!("{e:?}")))?;
     let mut out16 = vec![0u16; d.rgb.len()];
     t.convert_u16(&d.rgb, 3, &mut out16, 3, false);
     let px = out16.iter().map(|v| (v >> 8) as u8).collect();
@@ -730,8 +793,8 @@ pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), String> {
 /// Full decode of a RAW from its sensor data (used on request when the preview is small).
 pub fn full_developed(path: &Path) -> Result<FullData, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (rgb, source) = develop(&bytes, u32::MAX)?;
-    finish_full(rgb, 1, source, exif_summary(&bytes, path))
+    let (rgb, o, source) = develop_file(path, &bytes, u32::MAX)?;
+    finish_full(rgb, o, source, exif_summary(&bytes, path))
 }
 
 pub fn full(path: &Path) -> Result<FullData, String> {

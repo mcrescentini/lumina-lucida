@@ -51,6 +51,7 @@ mod demosaic;
 mod develop;
 mod dng;
 mod error;
+mod huesat;
 mod jxl;
 mod ljpeg;
 mod look;
@@ -91,6 +92,10 @@ pub const OUTPUT_SPACE: &str = "ProPhoto RGB (ROMM primaries, D50, gamma 1.8)";
 pub fn orientation(bytes: &[u8]) -> Option<u16> {
     if bytes.get(4..12) == Some(b"ftypcrx ") {
         return cr3::orientation(bytes);
+    }
+    // RAF is not TIFF at the top: the orientation is in its preview JPEG's EXIF.
+    if bytes.starts_with(raf::MAGIC) {
+        return raf::orientation(bytes);
     }
     let tiff = Tiff::new(bytes)?;
     let ifd = tiff.ifd_at(tiff.first_ifd, 0)?;

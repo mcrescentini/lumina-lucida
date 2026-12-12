@@ -518,7 +518,8 @@ pub fn export_one(item: &Item, seq: usize, dest: &Path, o: &ExportOptions) -> Re
     let src_path = if o.develop_raw { item.raw.as_deref().unwrap_or(item.display()) } else { item.display() };
     let (rgb, orientation) = if o.develop_raw && item.raw.is_some() {
         let bytes = std::fs::read(src_path).map_err(|e| e.to_string())?;
-        (decode::develop(&bytes, u32::MAX)?.0, 1)
+        let (rgb, o, _) = decode::develop_file(src_path, &bytes, u32::MAX)?;
+        (rgb, o)
     } else {
         decode::source_rgb(src_path)?
     };

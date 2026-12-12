@@ -1571,3 +1571,72 @@ fn photo_mechanic_templates() {
         assert!(photos.join("C.xmp").exists(), "the RAW got a sidecar");
     }
 }
+
+/// Real Fujifilm RAFs (LUCIDA_TEST_RAF=<folder>): orientation from the RAF, development of
+/// compressed files through the macOS RAW engine.
+#[test]
+fn real_raf_files() {
+    let Ok(dir) = std::env::var("LUCIDA_TEST_RAF") else { return };
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("raf")) {
+            continue;
+        }
+        let bytes = std::fs::read(&p).unwrap();
+        let o = lucida_raw::orientation(&bytes);
+        let full = decode::full(&p).unwrap();
+        println!("{}: orientation {o:?}, preview {:?} {}", p.display(), full.size, full.source);
+        assert_eq!(full.orientation, o.unwrap_or(1) as u8);
+        assert_eq!(decode::thumb(&p).unwrap().orientation, full.orientation, "thumbnail");
+        assert_eq!(decode::quick_thumb(&p).map(|t| t.orientation), Some(full.orientation), "quick thumbnail");
+        let cache = tempfile::tempdir().unwrap();
+        crate::cache::thumb(Some(cache.path()), &p).unwrap();
+        assert_eq!(crate::cache::get(cache.path(), &p).unwrap().orientation, full.orientation, "cached thumbnail");
+        let t = std::time::Instant::now();
+        let dev = decode::full_developed(&p);
+        match dev {
+            Ok(d) => {
+                println!("  developed {:?} orientation {} in {:?}: {}", d.size, d.orientation, t.elapsed(), d.source);
+                assert!(d.size[0].max(d.size[1]) > 4000);
+                // Upright the same way as the preview once each one's orientation is applied.
+                let upright = |size: [usize; 2], o: u8| if (5..=8).contains(&o) { size[1] > size[0] } else { size[0] > size[1] };
+                assert_eq!(upright(d.size, d.orientation), upright(full.size, full.orientation));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Real DNGs (LUCIDA_TEST_DNG=<file>, LUCIDA_TEST_DNG_OUT=<dir>): developed vs camera preview.
+#[test]
+fn real_dng_look() {
+    let (Ok(f), Ok(out)) = (std::env::var("LUCIDA_TEST_DNG"), std::env::var("LUCIDA_TEST_DNG_OUT")) else { return };
+    let p = Path::new(&f);
+    let bytes = std::fs::read(p).unwrap();
+    let stats = |rgb: &decode::Rgb| {
+        let n = (rgb.w * rgb.h) as f64;
+        let (mut l, mut l2, mut sat) = (0.0, 0.0, 0.0);
+        for px in rgb.px.as_chunks::<3>().0 {
+            let (r, g, b) = (px[0] as f64, px[1] as f64, px[2] as f64);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            l += y;
+            l2 += y * y;
+            let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+            sat += if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        }
+        let m = l / n;
+        format!("mean {:.1} contrast {:.1} saturation {:.3}", m, (l2 / n - m * m).sqrt(), sat / n)
+    };
+    let save = |rgb: &decode::Rgb, name: &str| {
+        let small = decode::fit(decode::Rgb { w: rgb.w, h: rgb.h, px: rgb.px.clone() }, 1200);
+        image::RgbImage::from_raw(small.w as u32, small.h as u32, small.px).unwrap().save(Path::new(&out).join(name)).unwrap();
+    };
+    let prev = lucida_raw::embedded_previews(&bytes);
+    let big = prev.iter().max_by_key(|p| p.width * p.height).unwrap();
+    let jpg = decode::decode_jpeg(big.jpeg).unwrap();
+    println!("preview   {}x{} {}", jpg.w, jpg.h, stats(&jpg));
+    save(&jpg, "preview.png");
+    let (dev, _) = decode::develop(&bytes, u32::MAX).map_err(String::from).unwrap();
+    println!("developed {}x{} {}", dev.w, dev.h, stats(&dev));
+    save(&dev, "developed.png");
+}
