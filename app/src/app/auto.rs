@@ -167,6 +167,19 @@ impl App {
             "ingest" => self.open_ingest(),
             "rename" => self.open_rename(),
             "templates" => self.metaui.show_templates = true,
+            "meta.import_xmp" => self.import_xmp(),
+            "meta.import_xmp.file" => self.metaui.xmp_import = Some(self.load_xmp_preview(std::path::Path::new(arg))?),
+            "template.export_xmp" => {
+                let (n, path) = arg.split_once(' ').ok_or("template.export_xmp N FILE")?;
+                let t = self.metaui.templates.get(n.parse::<usize>().map_err(|_| "template.export_xmp N FILE")?).cloned().ok_or(tx!("modello inesistente", "no such template"))?;
+                if let Some(m) = self.export_template_xmp(&t, Some(std::path::Path::new(path)))? {
+                    self.status = m;
+                }
+            }
+            "meta.import_xmp.apply" => {
+                let p = self.metaui.xmp_import.take().ok_or(tx!("nessun XMP da applicare", "no XMP to apply"))?;
+                self.apply_iptc(p.edits());
+            }
             "screenshot" => {
                 self.screenshot_to = Some(PathBuf::from(arg));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
@@ -452,6 +465,7 @@ impl App {
                 }
                 self.search.open = true;
             }
+            id if id.starts_with("upload.") => self.upload_action(id, arg)?,
             _ => return Err(tf!("azione sconosciuta: {id}", "unknown action: {id}")),
         }
         Ok("OK".into())

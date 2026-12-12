@@ -33,6 +33,7 @@ const MAP: &[(&str, u8, usize, bool)] = &[
     ("source", 115, 32, false),
     ("rights", 116, 128, false),
     ("description", 120, 2000, false),
+    ("caption_writer", 122, 32, false),
 ];
 
 /// Cuts to at most `max` bytes on a UTF-8 character boundary.

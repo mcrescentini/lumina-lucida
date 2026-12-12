@@ -173,6 +173,30 @@ pub fn expand(text: &str, ctx: &Context) -> String {
     out
 }
 
+/// Variables `expand` always knows (besides the IPTC field ids).
+const BUILTIN: &[&str] = &[
+    "date", "time", "year", "month", "day", "today", "seq", "filename", "name", "ext", "folder", "make", "model", "camera", "lens", "iso", "shutter", "aperture", "focal", "serial",
+];
+
+/// `{codes}` in `text` that are not Lucida variables (e.g. another program's), as written.
+pub fn unknown(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else { break };
+        let inner = &after[..close];
+        let name = inner.split_once(':').map_or(inner, |(n, _)| n);
+        let ok = BUILTIN.contains(&name) || crate::iptc::field(name).is_some();
+        let code = format!("{{{inner}}}");
+        if !ok && !inner.is_empty() && !out.contains(&code) {
+            out.push(code);
+        }
+        rest = &after[close + 1..];
+    }
+    out
+}
+
 /// "1-8" → (1, 8): a 1-based character range for substrings.
 fn parse_range(a: &str) -> Option<(usize, usize)> {
     let (x, y) = a.split_once('-')?;
@@ -192,6 +216,7 @@ mod tests {
         assert_eq!(expand("{date:%d %B %Y}", &ctx), "11 giugno 2025");
         assert_eq!(expand("img_{seq:4}_{filename:1-8}", &ctx), "img_0007_DSCF0204");
         assert_eq!(expand("{unknown} {", &ctx), "{unknown} {");
+        assert_eq!(unknown("{date:%Y} {city} {seq:4} {iptc_city} {Caption} {"), vec!["{iptc_city}".to_string(), "{Caption}".to_string()]);
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(20_432), (2025, 12, 10));
     }

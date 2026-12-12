@@ -29,6 +29,7 @@ mod script;
 mod similar;
 mod theme;
 mod update;
+mod upload;
 mod vars;
 mod writer;
 mod xmp;

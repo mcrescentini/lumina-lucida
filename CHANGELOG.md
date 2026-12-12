@@ -6,6 +6,24 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+### Added
+- **Send to servers** (File → Send to, right-click → Send to): FTP, FTPS (TLS) and SFTP (password
+  or SSH key) profiles in *Upload servers…*; send the original (optionally with RAW and XMP
+  sidecar) or a copy made with an export preset; remote folder and new name with variables;
+  overwrite / skip / add `_1` when the file is already there. Passwords go to the system keychain.
+  Files are uploaded as `.name.part` and renamed when complete. Background queue (*Upload queue…*)
+  with pause, retries and cancel, kept across restarts (it reopens paused). Photos sent are marked
+  in the grid and can be filtered by server (Filter → Sent); sending them again asks first.
+  SFTP servers are trusted only after the user confirms their key fingerprint.
+- **Import metadata from XMP** (Edit → Import metadata from XMP…, or *From XMP file…* in Metadata
+  templates): reads the IPTC fields of an `.xmp` file (a caption template or another photo's
+  sidecar), shows a preview with the result on the current photo, applies it or saves it as a
+  template. Codes Lucida doesn't know (another program's variables) are never written unasked.
+- Metadata templates: new mode **Only if empty**; **Export XMP…** saves a template as an `.xmp`
+  file other programs (Photo Mechanic, Lightroom…) can load.
+- New IPTC fields: caption writer, organisations shown, copyright status, digital source type
+  (caption writer also in IPTC-IIM).
+
 ## 0.1.1 – 2026-12-12
 
 ### Fixed

@@ -23,10 +23,12 @@ pub enum Facet {
     Focal,
     Aperture,
     Shutter,
+    /// Servers the photo was sent to.
+    Sent,
 }
 
 impl Facet {
-    const ALL: [Facet; 12] = [Facet::Kind, Facet::Rating, Facet::Label, Facet::Keywords, Facet::Created, Facet::Modified, Facet::Camera, Facet::Lens, Facet::Iso, Facet::Focal, Facet::Aperture, Facet::Shutter];
+    const ALL: [Facet; 13] = [Facet::Kind, Facet::Rating, Facet::Label, Facet::Keywords, Facet::Sent, Facet::Created, Facet::Modified, Facet::Camera, Facet::Lens, Facet::Iso, Facet::Focal, Facet::Aperture, Facet::Shutter];
 
     pub fn from_id(s: &str) -> Option<Facet> {
         Some(match s {
@@ -42,6 +44,7 @@ impl Facet {
             "focal" => Facet::Focal,
             "aperture" => Facet::Aperture,
             "shutter" => Facet::Shutter,
+            "sent" => Facet::Sent,
             _ => return None,
         })
     }
@@ -60,6 +63,7 @@ impl Facet {
             Facet::Focal => tx!("Lunghezza focale", "Focal length"),
             Facet::Aperture => tx!("Diaframma", "Aperture"),
             Facet::Shutter => tx!("Tempo di esposizione", "Exposure time"),
+            Facet::Sent => tx!("Invii", "Sent"),
         }
     }
 }
@@ -106,7 +110,7 @@ fn day_of(t: std::time::SystemTime) -> Option<String> {
 impl App {
     /// "facet <name> <value>": toggles a value of the Filter panel (scripts, remote control).
     pub(super) fn facet_toggle(&mut self, arg: &str) -> Result<(), String> {
-        let (name, value) = arg.split_once(' ').ok_or("facet <kind|rating|label|keywords|created|modified|camera|lens|iso|focal|aperture|shutter> <valore>")?;
+        let (name, value) = arg.split_once(' ').ok_or("facet <kind|rating|label|keywords|sent|created|modified|camera|lens|iso|focal|aperture|shutter> <valore>")?;
         let f = Facet::from_id(name).ok_or_else(|| tf!("filtro sconosciuto: {name}", "unknown facet: {name}"))?;
         let set = self.facets.sel.entry(f).or_default();
         if !set.remove(value) {
@@ -116,6 +120,14 @@ impl App {
         self.rebuild_view();
         self.select_only_cursor();
         Ok(())
+    }
+
+    /// The sent marks changed: recount, and refilter when the view depends on them.
+    pub(super) fn facets_dirty(&mut self) {
+        self.facets.cache = None;
+        if self.facets.sel.get(&Facet::Sent).is_some_and(|s| !s.is_empty()) {
+            self.rebuild_view();
+        }
     }
 
     /// The values item `idx` has for facet `f` (several for keywords).
@@ -154,6 +166,10 @@ impl App {
             Facet::Focal => e.map(|e| one(&e.focal)).unwrap_or_default(),
             Facet::Aperture => e.map(|e| one(&e.aperture)).unwrap_or_default(),
             Facet::Shutter => e.map(|e| one(&e.shutter)).unwrap_or_default(),
+            Facet::Sent => match self.upload.sent_names(it.display()) {
+                v if v.is_empty() => vec![tx!("Non inviata", "Not sent").to_string()],
+                v => v.into_iter().map(|n| tf!("Inviata a {n}", "Sent to {n}")).collect(),
+            },
         }
     }
 

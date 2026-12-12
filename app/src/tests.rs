@@ -186,6 +186,53 @@ fn template_with_variables_through_the_writer() {
     assert_eq!(crate::xmp::get(&jx, crate::iptc::field("city").unwrap().prop), Some(Value::Text("Roma".into())));
 }
 
+/// Import of an `.xmp` file through the app: preview window drawn, applied to the photo, codes
+/// Lucida doesn't know left out.
+#[test]
+fn xmp_import_applies_to_the_photo() {
+    unsafe {
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("foto");
+    std::fs::create_dir(&photos).unwrap();
+    write_jpeg(&photos.join("a.jpg"), 320, 200);
+    let xmp = dir.path().join("modello.xmp");
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" photoshop:City="Roma" photoshop:Headline="{pm_code}">
+<dc:subject><rdf:Bag><rdf:li>concerto</rdf:li></rdf:Bag></dc:subject></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let start = photos.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| crate::app::App::new(cc, Some(start.clone())));
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < end && h.state_mut().run_action("list", &ctx).map(|l| l.lines().count()).unwrap_or(0) < 1 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    h.state_mut().run_action("first", &ctx).unwrap();
+    h.state_mut().run_action(&format!("meta.import_xmp.file {}", xmp.display()), &ctx).unwrap();
+    for _ in 0..5 {
+        h.step();
+    }
+    h.state_mut().run_action("meta.import_xmp.apply", &ctx).unwrap();
+    assert!(h.state_mut().run_action("meta.import_xmp.apply", &ctx).is_err(), "the preview closes once applied");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let item = || catalog::scan(&photos).unwrap().items[0].clone();
+    while std::time::Instant::now() < end && !crate::iptc::read_all(&item()).contains_key("city") {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let all = crate::iptc::read_all(&item());
+    use crate::xmp::Value;
+    assert_eq!(all.get("city"), Some(&Value::Text("Roma".into())));
+    assert_eq!(all.get("keywords"), Some(&Value::Bag(vec!["concerto".into()])));
+    assert_eq!(all.get("headline"), None, "an unknown code is not written");
+}
+
 #[test]
 fn peaking_and_clipping_overlays() {
     let dir = tempfile::tempdir().unwrap();
@@ -869,7 +916,7 @@ fn menu_model_is_consistent() {
     // Every id must be an action: run the harmless ones, check the others are recognised.
     let ctx = egui::Context::default();
     for e in &all {
-        let probe = matches!(e.id.split(' ').next().unwrap(), "quit" | "window.new" | "window.open" | "reveal.path" | "reveal.folder" | "transfer" | "fav.add" | "sortdest.add" | "library.add" | "open" | "copy.to" | "move.to" | "archive.open" | "collection.open" | "collection.save" | "open.with" | "editor" | "print" | "cache.clear" | "trash" | "report" | "help");
+        let probe = matches!(e.id.split(' ').next().unwrap(), "quit" | "window.new" | "window.open" | "reveal.path" | "reveal.folder" | "transfer" | "fav.add" | "sortdest.add" | "library.add" | "open" | "copy.to" | "move.to" | "archive.open" | "collection.open" | "collection.save" | "meta.import_xmp" | "upload.send" | "upload.last" | "open.with" | "editor" | "print" | "cache.clear" | "trash" | "report" | "help");
         if probe {
             continue;
         }
@@ -1241,4 +1288,286 @@ fn oversized_images_are_refused() {
     let Err(err) = decode::decode_jpeg(&buf) else { panic!("1.6 GP JPEG accepted") };
     assert!(err.contains("40000"), "{err}");
     assert!(t.elapsed().as_millis() < 500, "refused from the header, not after decoding");
+}
+
+// ---------------------------------------------------------------- upload (real servers)
+//
+// These run against servers given in the environment, and are skipped otherwise:
+//   LUCIDA_TEST_FTP=host:port:user:password:local folder the server serves
+//   LUCIDA_TEST_FTPS=host:port:user:password   (a server whose certificate the system does NOT trust)
+//   LUCIDA_TEST_SFTP=host:port:user:key file:passphrase key file:absolute remote folder:host key fingerprint
+
+mod upload_servers {
+    use super::write_jpeg;
+    use crate::upload::{self, transport, Auth, Conflict, Event, Payload, Profile, Protocol, SentLog, State, Worker};
+    use std::path::{Path, PathBuf};
+
+    fn env(name: &str) -> Option<Vec<String>> {
+        unsafe {
+            std::env::set_var("LUCIDA_NO_KEYRING", "1");
+        }
+        std::env::var(name).ok().map(|v| v.split(':').map(str::to_string).collect())
+    }
+
+    /// Two photos, the first a RAW+JPEG pair with a sidecar.
+    fn photos(dir: &Path) -> Vec<crate::catalog::Item> {
+        write_jpeg(&dir.join("DSC_0001.jpg"), 640, 480);
+        std::fs::write(dir.join("DSC_0001.nef"), vec![7u8; 300_000]).unwrap();
+        std::fs::write(dir.join("DSC_0001.xmp"), r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:City="Roma"/></rdf:RDF></x:xmpmeta>"#).unwrap();
+        write_jpeg(&dir.join("DSC_0002.jpg"), 3000, 2000);
+        crate::catalog::scan(dir).unwrap().items
+    }
+
+    /// Runs tasks to the end; returns their final states in order.
+    fn run(p: &Profile, items: &[crate::catalog::Item], export: Option<(crate::output::ExportOptions, Vec<crate::iptc::Edit>)>, log: Option<std::sync::Arc<SentLog>>) -> Vec<State> {
+        let w = Worker::start(Vec::new(), None, vec![p.clone()], log, egui::Context::default());
+        let tasks = upload::tasks_for(items, p, export);
+        let ids: Vec<u64> = tasks.iter().map(|t| t.id).collect();
+        w.tx.send(upload::Cmd::Add(tasks)).unwrap();
+        let mut states: std::collections::HashMap<u64, State> = Default::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < end {
+            if let Ok(Event::Changed(t)) = w.rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                states.insert(t.id, t.state);
+            }
+            if ids.iter().all(|i| matches!(states.get(i), Some(State::Done | State::Skipped | State::Failed(_)))) {
+                break;
+            }
+        }
+        ids.iter().map(|i| states.get(i).cloned().unwrap_or(State::Waiting)).collect()
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn ftp_originals_export_conflicts_and_log() {
+        let Some(v) = env("LUCIDA_TEST_FTP") else { return };
+        let (host, port, user, pass, root) = (&v[0], v[1].parse().unwrap(), &v[2], &v[3], PathBuf::from(&v[4]));
+        let tmp = tempfile::tempdir().unwrap();
+        let items = photos(tmp.path());
+        let folder = format!("lucida-{}", std::process::id());
+        let mut p = Profile { name: "test".into(), protocol: Protocol::Ftp, host: host.clone(), port, user: user.clone(), remote_dir: format!("{folder}/{{name}}"), ..Default::default() };
+        p.payload = Payload::Original { raw: true, sidecar: true };
+        upload::set_secret(&p.id, pass).unwrap();
+        assert!(transport::test(&p, pass).is_ok());
+        let log = std::sync::Arc::new(SentLog::open(&tmp.path().join("sent.redb")).unwrap());
+        assert_eq!(run(&p, &items, None, Some(log.clone())), vec![State::Done, State::Done]);
+        // Folders made from variables, RAW and sidecar beside the JPEG, nothing half-written.
+        assert_eq!(files_in(&root.join(&folder).join("DSC_0001")), vec!["DSC_0001.jpg", "DSC_0001.nef", "DSC_0001.xmp"]);
+        assert_eq!(std::fs::metadata(root.join(&folder).join("DSC_0001/DSC_0001.nef")).unwrap().len(), 300_000);
+        assert_eq!(files_in(&root.join(&folder).join("DSC_0002")), vec!["DSC_0002.jpg"]);
+        let rec = log.of(items[0].display());
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].remote.len(), 3);
+        // Again: skip, then rename keeps RAW and sidecar on the JPEG's new name.
+        p.conflict = Conflict::Skip;
+        assert_eq!(run(&p, &items[..1], None, None), vec![State::Skipped]);
+        p.conflict = Conflict::Rename;
+        assert_eq!(run(&p, &items[..1], None, None), vec![State::Done]);
+        assert_eq!(files_in(&root.join(&folder).join("DSC_0001")), vec!["DSC_0001.jpg", "DSC_0001.nef", "DSC_0001.xmp", "DSC_0001_1.jpg", "DSC_0001_1.nef", "DSC_0001_1.xmp"]);
+        // Exported copies, renamed with variables.
+        p.payload = Payload::Export("web".into());
+        p.rename = "roma_{seq:3}".into();
+        p.remote_dir = format!("{folder}/export");
+        let o = crate::output::ExportOptions { long_side: 800, ..Default::default() };
+        assert_eq!(run(&p, &items, Some((o, Vec::new())), None), vec![State::Done, State::Done]);
+        assert_eq!(files_in(&root.join(&folder).join("export")), vec!["roma_001.jpg", "roma_002.jpg"]);
+        let big = image::image_dimensions(root.join(&folder).join("export/roma_002.jpg")).unwrap();
+        assert_eq!(big.0.max(big.1), 800);
+        // Wrong password: refused, not retried.
+        upload::set_secret(&p.id, "sbagliata").unwrap();
+        assert!(matches!(run(&p, &items[..1], None, None)[0], State::Failed(_)));
+        assert!(matches!(transport::test(&p, "sbagliata"), Err(transport::Error::Auth(_))));
+        let _ = std::fs::remove_dir_all(root.join(&folder));
+    }
+
+    #[test]
+    fn ftps_untrusted_certificate_is_refused() {
+        let Some(v) = env("LUCIDA_TEST_FTPS") else { return };
+        let p = Profile { protocol: Protocol::Ftps, host: v[0].clone(), port: v[1].parse().unwrap(), user: v[2].clone(), ..Default::default() };
+        match transport::test(&p, &v[3]) {
+            Err(transport::Error::Certificate(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn sftp_host_key_keys_and_upload() {
+        let Some(v) = env("LUCIDA_TEST_SFTP") else { return };
+        let fp = &v[6..].join(":");
+        let (host, port, user, key, key_pass, root) = (&v[0], v[1].parse().unwrap(), &v[2], &v[3], &v[4], PathBuf::from(&v[5]));
+        let folder = root.join(format!("lucida-{}", std::process::id()));
+        let mut p = Profile { protocol: Protocol::Sftp, host: host.clone(), port, user: user.clone(), auth: Auth::Key(key.into()), remote_dir: folder.to_string_lossy().into_owned(), ..Default::default() };
+        // First contact: the server's key is shown, nothing is sent.
+        match transport::test(&p, "") {
+            Err(transport::Error::HostKeyUnknown(got)) => assert_eq!(&got, fp),
+            other => panic!("{other:?}"),
+        }
+        p.host_key = Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into());
+        assert!(matches!(transport::test(&p, ""), Err(transport::Error::HostKeyChanged { .. })));
+        p.host_key = Some(fp.clone());
+        transport::test(&p, "").unwrap();
+        // Key with a passphrase: wrong one refused, right one accepted.
+        p.auth = Auth::Key(key_pass.into());
+        assert!(matches!(transport::test(&p, "sbagliata"), Err(transport::Error::Auth(_))));
+        transport::test(&p, "frase").unwrap();
+        upload::set_secret(&p.id, "frase").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let items = photos(tmp.path());
+        p.payload = Payload::Original { raw: false, sidecar: true };
+        assert_eq!(run(&p, &items, None, None), vec![State::Done, State::Done]);
+        assert_eq!(files_in(&folder), vec!["DSC_0001.jpg", "DSC_0001.xmp", "DSC_0002.jpg"]);
+        assert_eq!(std::fs::read(folder.join("DSC_0002.jpg")).unwrap(), std::fs::read(tmp.path().join("DSC_0002.jpg")).unwrap());
+        // Overwrite replaces the file in place.
+        assert_eq!(run(&p, &items[1..], None, None), vec![State::Done]);
+        assert_eq!(files_in(&folder), vec!["DSC_0001.jpg", "DSC_0001.xmp", "DSC_0002.jpg"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+/// Sending from the app: menu action, queue, sent marks, filter, "already sent" question.
+#[test]
+fn upload_from_the_app() {
+    let Ok(v) = std::env::var("LUCIDA_TEST_FTP") else { return };
+    let v: Vec<&str> = v.split(':').collect();
+    unsafe {
+        std::env::set_var("LUCIDA_NO_KEYRING", "1");
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("foto");
+    std::fs::create_dir(&photos).unwrap();
+    for n in 1..=3 {
+        write_jpeg(&photos.join(format!("IMG_{n}.jpg")), 400, 300);
+    }
+    let folder = format!("lucida-app-{}", std::process::id());
+    let p = crate::upload::Profile { name: "Agenzia".into(), host: v[0].into(), port: v[1].parse().unwrap(), user: v[2].into(), remote_dir: folder.clone(), ..Default::default() };
+    crate::upload::set_secret(&p.id, v[3]).unwrap();
+    let log = std::sync::Arc::new(crate::upload::SentLog::open(&dir.path().join("sent.redb")).unwrap());
+    let start = photos.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| crate::app::App::new(cc, Some(start.clone())));
+    let ctx = egui::Context::default();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < end && h.state_mut().run_action("list", &ctx).map(|l| l.lines().count()).unwrap_or(0) < 3 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    h.state_mut().upload_test_setup(p, log);
+    let wait = |h: &mut egui_kittest::Harness<'_, crate::app::App>, n: usize| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < end {
+            h.step();
+            let (s, _, _) = h.state().upload_test_state();
+            if s.len() >= n && s.iter().all(|s| matches!(s, crate::upload::State::Done | crate::upload::State::Skipped | crate::upload::State::Failed(_))) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // All three photos selected, sent.
+    h.state_mut().run_action("first", &ctx).unwrap();
+    h.state_mut().run_action("select.all", &ctx).unwrap();
+    h.state_mut().run_action("upload.send 0", &ctx).unwrap();
+    wait(&mut h, 3);
+    let (states, sent, _) = h.state().upload_test_state();
+    assert_eq!(states, vec![crate::upload::State::Done; 3]);
+    assert_eq!(sent, 3);
+    let root = std::path::PathBuf::from(v[4]).join(&folder);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+    // The Filter panel knows where they went.
+    h.state_mut().run_action("facet sent Inviata a Agenzia", &ctx).ok();
+    h.state_mut().run_action("facet sent Sent to Agenzia", &ctx).ok();
+    assert_eq!(h.state_mut().run_action("list", &ctx).unwrap().lines().count(), 3);
+    h.state_mut().run_action("facet.clear", &ctx).unwrap();
+    // Again: the app asks first; "only the new ones" sends nothing more.
+    h.state_mut().run_action("upload.clear", &ctx).unwrap();
+    h.state_mut().run_action("upload.last", &ctx).unwrap();
+    h.step();
+    assert!(h.state().upload_test_state().2, "asks before sending again");
+    h.state_mut().upload_test_confirm(false);
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(h.state().upload_test_state().0.is_empty(), "{:?}", h.state().upload_test_state().0);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Real caption templates from Photo Mechanic (LUCIDA_TEST_PM_XMP=<folder of .XMP files>): each is
+/// imported and applied to every selected photo, JPEG and RAW alike, then read back.
+#[test]
+fn photo_mechanic_templates() {
+    let Ok(dir) = std::env::var("LUCIDA_TEST_PM_XMP") else { return };
+    unsafe {
+        std::env::set_var("LUCIDA_NO_REMOTE", "1");
+    }
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xmp"))).collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for xmp in files {
+        let text = std::fs::read_to_string(&xmp).unwrap();
+        let r = crate::iptc::template_from_xmp(&text, "t").unwrap();
+        println!("\n{}: {} fields, not handled: {:?}", xmp.display(), r.template.edits.len(), r.skipped);
+        // Exported as .xmp and read again: the same fields and values.
+        let (out, left_out) = crate::iptc::template_to_xmp(&r.template).unwrap();
+        assert!(left_out.is_empty());
+        if let Ok(o) = std::env::var("LUCIDA_TEST_PM_XMP_OUT") {
+            std::fs::write(Path::new(&o).join(xmp.file_name().unwrap()), &out).unwrap();
+        }
+        let again = crate::iptc::template_from_xmp(&out, "t").unwrap();
+        let sorted = |t: &crate::iptc::Template| {
+            let mut v: Vec<(String, String)> = t.edits.iter().map(|e| (e.field.clone(), e.text.clone())).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&again.template), sorted(&r.template));
+        for e in &r.template.edits {
+            println!("  {:<16} {:?} {:?}", e.field, e.mode, e.text.chars().take(70).collect::<String>());
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let photos = tmp.path().join("foto");
+        std::fs::create_dir(&photos).unwrap();
+        write_jpeg(&photos.join("A.jpg"), 400, 300);
+        write_jpeg(&photos.join("B.jpg"), 400, 300);
+        std::fs::write(photos.join("C.NEF"), b"raw").unwrap();
+        let start = photos.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| crate::app::App::new(cc, Some(start.clone())));
+        let ctx = egui::Context::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < end && h.state_mut().run_action("list", &ctx).map(|l| l.lines().count()).unwrap_or(0) < 3 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        h.state_mut().run_action("first", &ctx).unwrap();
+        h.state_mut().run_action("select.all", &ctx).unwrap();
+        h.state_mut().run_action(&format!("meta.import_xmp.file {}", xmp.display()), &ctx).unwrap();
+        h.step();
+        h.state_mut().run_action("meta.import_xmp.apply", &ctx).unwrap();
+        let items = || catalog::scan(&photos).unwrap().items;
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < end && !items().iter().all(|i| crate::iptc::read_all(i).contains_key("caption_writer")) {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let want = |id: &str| r.template.edits.iter().find(|e| e.field == id).map(|e| e.text.clone()).unwrap();
+        for it in items() {
+            let all = crate::iptc::read_all(&it);
+            let get = |id: &str| all.get(id).map(crate::iptc::to_text).unwrap_or_default();
+            for id in ["title", "headline", "description", "city", "country", "country_code", "category", "supp_categories", "creator", "creator_title", "caption_writer", "credit", "source", "rights", "usage_terms", "keywords", "organisations", "marked", "digital_source"] {
+                assert_eq!(get(id), want(id), "{}: {id}", it.name);
+            }
+            assert!(get("description").contains('\n'), "line breaks kept");
+            assert_eq!(get("date_created"), "", "a fixed date is not written unless asked");
+            assert_eq!(get("persons"), "", "empty entries are not written");
+        }
+        // The JPEGs carry the caption in IPTC-IIM too, for older readers.
+        let b = std::fs::read(photos.join("A.jpg")).unwrap();
+        let iim = crate::iim::fields(&crate::iim::read_jpeg(&b).expect("IIM block"));
+        assert!(iim.iter().any(|(id, v)| *id == "caption_writer" && crate::iptc::to_text(v) == want("caption_writer")), "{iim:?}");
+        assert!(photos.join("C.xmp").exists(), "the RAW got a sidecar");
+    }
 }

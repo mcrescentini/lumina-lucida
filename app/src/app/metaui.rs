@@ -31,6 +31,8 @@ pub struct MetaUi {
     rx: Receiver<Loaded>,
     pub templates: Vec<Template>,
     pub show_templates: bool,
+    /// An `.xmp` file read and waiting to be applied or saved as a template.
+    pub xmp_import: Option<XmpPreview>,
     tpl_selected: usize,
     pub codes: Codes,
     pub clip: Option<Vec<Edit>>,
@@ -58,6 +60,7 @@ impl MetaUi {
             rx,
             templates,
             show_templates: false,
+            xmp_import: None,
             tpl_selected: 0,
             codes,
             clip: None,
@@ -93,6 +96,45 @@ impl MetaUi {
         self.key = None;
         self.loaded = None;
         self.dirty.clear();
+    }
+}
+
+/// The preview of an imported `.xmp` file.
+pub struct XmpPreview {
+    pub name: String,
+    pub rows: Vec<XmpRow>,
+    /// Metadata in the file that Lucida does not edit.
+    pub skipped: Vec<String>,
+}
+
+pub struct XmpRow {
+    pub edit: Edit,
+    /// Why the row starts unticked, shown in place of the result.
+    pub note: Option<&'static str>,
+    /// Written when applied. Off by default when the text has codes Lucida doesn't know, so that
+    /// another program's variables are never written into the photos as they are.
+    pub on: bool,
+    pub unknown: Vec<String>,
+}
+
+impl XmpPreview {
+    pub fn new(import: iptc::XmpImport) -> Self {
+        let rows = import
+            .template
+            .edits
+            .into_iter()
+            .map(|edit| {
+                let unknown = vars::unknown(&edit.text);
+                // A fixed date would replace every photo's own date: only when asked.
+                let note = (edit.field == "date_created").then_some(tx!("(non scritta: ogni foto tiene la sua data; spunta per usare questa)", "(not written: each photo keeps its own date; tick to use this one)"));
+                XmpRow { on: unknown.is_empty() && note.is_none(), unknown, note, edit }
+            })
+            .collect();
+        Self { name: import.template.name, rows, skipped: import.skipped }
+    }
+
+    pub fn edits(&self) -> Vec<Edit> {
+        self.rows.iter().filter(|r| r.on).map(|r| r.edit.clone()).collect()
     }
 }
 
@@ -480,6 +522,144 @@ impl App {
         }
     }
 
+    /// Asks for an `.xmp` file and opens its preview.
+    pub(super) fn import_xmp(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("XMP", &["xmp", "XMP"]).pick_file() else { return };
+        match self.load_xmp_preview(&path) {
+            Ok(p) => self.metaui.xmp_import = Some(p),
+            Err(e) => self.status = tf!("Import XMP non riuscito: {e}", "XMP import failed: {e}"),
+        }
+    }
+
+    pub(super) fn load_xmp_preview(&self, path: &std::path::Path) -> Result<XmpPreview, String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&bytes);
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "XMP".into());
+        iptc::template_from_xmp(&text, &name).map(XmpPreview::new)
+    }
+
+    pub(super) fn xmp_import_window(&mut self, ctx: &egui::Context) {
+        let Some(mut p) = self.metaui.xmp_import.take() else { return };
+        let mut open = true;
+        let mut apply = false;
+        let mut save = false;
+        let mut cancel = false;
+        let targets = self.edit_targets().len();
+        let loaded = self.metaui.loaded.clone().unwrap_or_default();
+        let mixed = self.metaui.mixed.clone();
+        egui::Window::new(tf!("Importa XMP: {}", "Import XMP: {}", p.name)).id(egui::Id::new("xmp-import")).open(&mut open).default_size([760.0, 560.0]).show(ctx, |ui| {
+            let unknown: Vec<&str> = p.rows.iter().flat_map(|r| r.unknown.iter().map(String::as_str)).collect();
+            if !unknown.is_empty() {
+                ui.colored_label(
+                    theme::STAR(),
+                    tf!(
+                        "Codici che Lucida non conosce: {}. I campi che li contengono sono esclusi; spuntali per scriverli così come sono.",
+                        "Codes Lucida doesn't know: {}. The fields holding them are left out; tick them to write them as they are.",
+                        unknown.join(" ")
+                    ),
+                );
+            }
+            if !p.skipped.is_empty() {
+                ui.label(
+                    RichText::new(tf!("Nel file ma non gestiti da Lucida (non importati): {}", "In the file but not handled by Lucida (not imported): {}", p.skipped.join(", ")))
+                        .small()
+                        .color(theme::TEXT_DIM()),
+                );
+            }
+            ui.separator();
+            ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                egui::Grid::new("xmp-grid").num_columns(4).spacing([8.0, 4.0]).striped(true).show(ui, |ui| {
+                    ui.label(RichText::new(tx!("Campo", "Field")).strong());
+                    ui.label(RichText::new(tx!("Modo", "Mode")).strong());
+                    ui.label(RichText::new(tx!("Valore nel file", "Value in the file")).strong());
+                    ui.label(RichText::new(tx!("Risultato (foto corrente)", "Result (current photo)")).strong());
+                    ui.end_row();
+                    for r in &mut p.rows {
+                        let Some(f) = iptc::field(&r.edit.field) else { continue };
+                        ui.checkbox(&mut r.on, iptc::label(&f));
+                        egui::ComboBox::from_id_salt(("xmp-mode", f.id)).width(110.0).selected_text(r.edit.mode.label()).show_ui(ui, |ui| {
+                            for m in [Mode::Replace, Mode::Append, Mode::FillEmpty] {
+                                ui.selectable_value(&mut r.edit.mode, m, m.label());
+                            }
+                        });
+                        if f.multiline || r.edit.text.contains('\n') {
+                            ui.add_enabled(r.on, egui::TextEdit::multiline(&mut r.edit.text).desired_width(260.0).desired_rows(3));
+                        } else {
+                            ui.add_enabled(r.on, egui::TextEdit::singleline(&mut r.edit.text).desired_width(260.0));
+                        }
+                        let result = if !r.on {
+                            RichText::new(r.note.unwrap_or(tx!("(non scritto)", "(not written)"))).color(theme::TEXT_DIM())
+                        } else if mixed.contains(f.id) && r.edit.mode != Mode::Replace {
+                            RichText::new(tx!("(diverso per ogni foto)", "(differs per photo)")).color(theme::TEXT_DIM())
+                        } else {
+                            let v = iptc::combine(&f, loaded.get(f.id).cloned(), r.edit.mode, &r.edit.text);
+                            RichText::new(v.map(|v| iptc::to_text(&v)).unwrap_or_else(|| "—".into()))
+                        };
+                        ui.add(egui::Label::new(result).truncate());
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let any = p.rows.iter().any(|r| r.on);
+                if ui.add_enabled(any && targets > 0, egui::Button::new(tf!("Applica a {targets} foto", "Apply to {targets} photos")).fill(theme::ACCENT())).clicked() {
+                    apply = true;
+                }
+                if ui.add_enabled(any, egui::Button::new(tx!("Salva come modello", "Save as template"))).clicked() {
+                    save = true;
+                }
+                if ui.button(tx!("Annulla", "Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+            ui.label(RichText::new(tx!(
+                "Sostituisci: il valore del file prende il posto di quello della foto. Aggiungi: unisce le liste (parole chiave, persone). Solo se vuoto: scrive solo dove il campo è vuoto.",
+                "Replace: the file's value takes the place of the photo's. Append: merges lists (keywords, people). Only if empty: writes only where the field is empty."
+            )).small().color(theme::TEXT_DIM()));
+        });
+        if apply {
+            self.apply_iptc(p.edits());
+        } else if save {
+            self.metaui.templates.push(Template { name: p.name.clone(), edits: p.edits() });
+            self.metaui.tpl_selected = self.metaui.templates.len() - 1;
+            self.metaui.show_templates = true;
+            self.status = match self.metaui.save_templates() {
+                Ok(()) => tf!("Modello \"{}\" salvato", "Template \"{}\" saved", p.name),
+                Err(e) => tf!("Modelli non salvati: {e}", "Templates not saved: {e}"),
+            };
+        }
+        if open && !apply && !save && !cancel {
+            self.metaui.xmp_import = Some(p);
+        }
+    }
+
+    /// Saves a template as an `.xmp` file (asks where when `to` is `None`); the message for the
+    /// status bar, `None` when the user cancelled.
+    pub(super) fn export_template_xmp(&self, t: &Template, to: Option<&std::path::Path>) -> Result<Option<String>, String> {
+        let name = crate::ingest::sanitize(&t.name);
+        let path = match to {
+            Some(p) => p.to_path_buf(),
+            None => match rfd::FileDialog::new().add_filter("XMP", &["xmp"]).set_file_name(format!("{}.xmp", if name.is_empty() { "modello" } else { &name })).save_file() {
+                Some(p) => p,
+                None => return Ok(None),
+            },
+        };
+        let (x, left_out) = iptc::template_to_xmp(t)?;
+        crate::writer::atomic_write(&path, x.as_bytes())?;
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(Some(if left_out.is_empty() {
+            tf!("Modello esportato in {file}", "Template exported to {file}")
+        } else {
+            let labels: Vec<&str> = left_out.iter().filter_map(|id| iptc::field(id)).map(|f| iptc::label(&f)).collect();
+            tf!(
+                "Modello esportato in {file}; non esportabili in XMP (Svuota/Rimuovi voci): {}",
+                "Template exported to {file}; not exportable to XMP (Clear/Remove entries): {}",
+                labels.join(", ")
+            )
+        }))
+    }
+
     pub(super) fn templates_window(&mut self, ctx: &egui::Context) {
         if !self.metaui.show_templates {
             return;
@@ -487,6 +667,8 @@ impl App {
         let mut open = true;
         let mut apply: Option<Vec<Edit>> = None;
         let mut save = false;
+        let mut from_xmp = false;
+        let mut to_xmp = false;
         egui::Window::new(tx!("Modelli metadati", "Metadata templates")).open(&mut open).default_size([560.0, 620.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("tpl")
@@ -507,6 +689,12 @@ impl App {
                     self.metaui.templates.push(Template { name: tf!("Modello {}", "Template {}", self.metaui.templates.len() + 1), edits });
                     self.metaui.tpl_selected = self.metaui.templates.len() - 1;
                     save = true;
+                }
+                if ui.button(tx!("Da file XMP…", "From XMP file…")).clicked() {
+                    from_xmp = true;
+                }
+                if ui.add_enabled(!self.metaui.templates.is_empty(), egui::Button::new(tx!("Esporta XMP…", "Export XMP…"))).clicked() {
+                    to_xmp = true;
                 }
                 if ui.add_enabled(!self.metaui.templates.is_empty(), egui::Button::new(tx!("Elimina", "Delete"))).clicked() {
                     self.metaui.templates.remove(self.metaui.tpl_selected);
@@ -565,6 +753,16 @@ impl App {
         }
         if let Some(e) = apply {
             self.apply_iptc(e);
+        }
+        if from_xmp {
+            self.import_xmp();
+        }
+        if to_xmp && let Some(t) = self.metaui.templates.get(self.metaui.tpl_selected).cloned() {
+            self.status = match self.export_template_xmp(&t, None) {
+                Ok(Some(msg)) => msg,
+                Ok(None) => self.status.clone(),
+                Err(e) => tf!("Modello non esportato: {e}", "Template not exported: {e}"),
+            };
         }
         if !open {
             self.metaui.show_templates = false;

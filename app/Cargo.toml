@@ -43,10 +43,24 @@ md-5 = "0.10"
 resvg = "0.45"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 jxl-oxide = { version = "=0.12.6", default-features = false }
+# Sending photos to servers (src/upload): FTP/FTPS with rustls on ring, SFTP in pure Rust. No OpenSSL.
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util", "fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The macOS menu bar (AppKit, no GTK with default features off), as in PhotoSplice.
 muda = { version = "=0.21.1", default-features = false }
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", features = ["linux-native-async-persistent", "crypto-rust", "tokio"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.36", features = ["wgpu", "eframe"] }

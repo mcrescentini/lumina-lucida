@@ -32,6 +32,7 @@ mod about;
 mod filter;
 pub mod menu;
 mod settings;
+mod uploadui;
 #[cfg(target_os = "macos")]
 pub(crate) mod native_menu;
 
@@ -214,6 +215,7 @@ enum Zoom {
 pub struct App {
     ctx: egui::Context,
     metaui: metaui::MetaUi,
+    upload: uploadui::UploadUi,
     prefs: Prefs,
     folder: Option<PathBuf>,
     subdirs: Vec<PathBuf>,
@@ -320,6 +322,7 @@ impl App {
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             metaui: metaui::MetaUi::new(),
+            upload: uploadui::UploadUi::new(&cc.egui_ctx),
             prefs,
             folder: None,
             subdirs: Vec::new(),
@@ -1325,6 +1328,13 @@ impl App {
             p.rect_filled(badge, CornerRadius::same(3), Color32::from_black_alpha(160));
             p.text(badge.center(), Align2::CENTER_CENTER, "RAW+JPG", FontId::proportional(9.5), Color32::WHITE);
         }
+        if self.upload.sent.contains_key(item.display()) {
+            // Sent to a server: a small arrow in the bottom corner (the tooltip-free hint; the
+            // Filter panel and the Info tab say where).
+            let c = pos2(img_area.right() - 10.0, img_area.bottom() - 10.0);
+            p.circle_filled(c, 8.0, theme::ACCENT());
+            p.text(c, Align2::CENTER_CENTER, "↑", FontId::proportional(11.0), Color32::WHITE);
+        }
         let meta = self.metas.get(&idx).copied().unwrap_or_default();
         let text_y = img_area.bottom() + 4.0;
         paint::text_clipped(p, pos2(rect.center().x, text_y), &item.name, 11.0, theme::TEXT(), side - 12.0, true);
@@ -1668,6 +1678,9 @@ impl eframe::App for App {
         self.request_fulls();
         self.sync_meta_editor();
         self.templates_window(&ctx);
+        self.xmp_import_window(&ctx);
+        self.upload_tick();
+        self.upload_windows(&ctx);
         self.file_windows(&ctx);
         self.slideshow_tick(&ctx);
         self.poll_index();
