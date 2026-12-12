@@ -6,6 +6,13 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+## 0.1.1 – 2026-12-12
+
+### Fixed
+- Older GPUs where wgpu does not start (e.g. the Intel Iris Pro of 2015 MacBook Pros) now get an
+  OpenGL renderer instead of a crash at launch. The choice is remembered; `LUCIDA_RENDERER=gl` or
+  `=wgpu` picks one for a single run.
+
 ## 0.1.0 – 2026-12-11
 
 First public release.

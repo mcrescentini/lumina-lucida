@@ -24,6 +24,7 @@ mod paint;
 mod paths;
 mod remote;
 mod rename;
+mod renderer;
 mod script;
 mod similar;
 mod theme;
@@ -47,34 +48,51 @@ fn main() -> eframe::Result {
         let (width, height) = i.dimensions();
         std::sync::Arc::new(egui::IconData { rgba: i.into_raw(), width, height })
     });
-    let mut viewport = egui::ViewportBuilder::default();
-    if let Some(i) = icon {
-        viewport = viewport.with_icon(i);
-    }
-    let options = eframe::NativeOptions {
-        // Portable mode keeps the window/UI state next to the executable too.
-        persistence_path: paths::is_portable().then(|| paths::config_dir().map(|d| d.join("app.ron"))).flatten(),
-        viewport: viewport
-            .with_title("Lucida")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([800.0, 500.0])
-            .with_drag_and_drop(true),
-        ..Default::default()
+    let native_options = |renderer: eframe::Renderer| {
+        let mut viewport = egui::ViewportBuilder::default();
+        if let Some(i) = icon.clone() {
+            viewport = viewport.with_icon(i);
+        }
+        eframe::NativeOptions {
+            renderer,
+            // Portable mode keeps the window/UI state next to the executable too.
+            persistence_path: paths::is_portable().then(|| paths::config_dir().map(|d| d.join("app.ron"))).flatten(),
+            viewport: viewport
+                .with_title("Lucida")
+                .with_inner_size([1440.0, 900.0])
+                .with_min_inner_size([800.0, 500.0])
+                .with_drag_and_drop(true),
+            ..Default::default()
+        }
     };
-    eframe::run_native(
-        "Lucida",
-        options,
-        Box::new(move |cc| {
-            #[allow(unused_mut)]
-            let mut app = app::App::new(cc, start);
-            // The NSApp exists inside this callback: the menu bar can go up now.
-            #[cfg(target_os = "macos")]
-            if std::env::var_os("LUCIDA_NO_NATIVE_MENU").is_none() {
-                app.install_native_menu();
-            }
-            Ok(Box::new(app))
-        }),
-    )
+    let run = |renderer: eframe::Renderer| {
+        renderer::starting(renderer);
+        let start = start.clone();
+        eframe::run_native(
+            "Lucida",
+            native_options(renderer),
+            Box::new(move |cc| {
+                #[allow(unused_mut)]
+                let mut app = app::App::new(cc, start);
+                // The NSApp exists inside this callback: the menu bar can go up now.
+                #[cfg(target_os = "macos")]
+                if std::env::var_os("LUCIDA_NO_NATIVE_MENU").is_none() {
+                    app.install_native_menu();
+                }
+                Ok(Box::new(app))
+            }),
+        )
+    };
+    let renderer = renderer::choose();
+    match run(renderer) {
+        // wgpu couldn't start here (old GPU or driver): the same window with OpenGL.
+        Err(e) if renderer == eframe::Renderer::Wgpu => {
+            log::error!("wgpu failed to start ({e}): falling back to OpenGL");
+            renderer::remember_gl();
+            run(eframe::Renderer::Glow)
+        }
+        r => r,
+    }
 }
 
 /// Headless commands. Returns an exit code when the arguments were a command.

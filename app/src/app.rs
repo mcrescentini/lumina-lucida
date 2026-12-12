@@ -1657,6 +1657,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        crate::renderer::frame();
         let ctx = ui.ctx().clone();
         for id in std::mem::take(&mut self.menu_queue) {
             self.menu_run(&id);
