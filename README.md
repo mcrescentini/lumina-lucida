@@ -76,6 +76,9 @@ All versions: [Releases](https://github.com/mcrescentini/lumina-lucida/releases)
 - Full IPTC editor (title, caption, creator, copyright, location…), also across photos with differing values
 - Templates with variables (`{date}`, `{camera}`, `{seq:4}`…), code replacements, hierarchical keywords and a
   keyword library importable from Lightroom
+- **XMP templates**: import a `.xmp` file (e.g. a Photo Mechanic or Lightroom template) and apply it
+  to all the selected photos, with a preview to pick fields and mode (replace, append, only if
+  empty); save it as a template, or export any template as a `.xmp` file for other programs
 - XMP in RAW sidecars (keeping Lightroom's adjustments) and in JPEGs, plus IPTC-IIM for older software;
   atomic writes that never touch image data
 
@@ -97,6 +100,10 @@ All versions: [Releases](https://github.com/mcrescentini/lumina-lucida/releases)
 - **Export**: presets, original location or a folder, subfolder, name conflicts, JPEG (quality
   0–12)/PNG/TIFF, long/short side, fit, scale in px, cm or inches with PPI, resampling method, location
   removal, metadata template and extra keywords
+- **Send to servers**: FTP, FTPS (TLS) and SFTP (password or SSH key) profiles; send the original
+  (with RAW and XMP sidecar) or a copy made with an export preset, remote folder and name with
+  variables, background queue with progress, retries and resume; passwords in the system keychain,
+  photos already sent marked and filterable
 - **HEIC → JPEG** preset and background quick export by dropping photos on a preset
 - Sharpening and watermark, PDF contact sheets, printing, web gallery
 - Command palette, custom shortcuts, workspaces, Rhai scripts, command-line remote control, hot folder

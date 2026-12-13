@@ -76,6 +76,10 @@ Tutte le versioni: [Releases](https://github.com/mcrescentini/lumina-lucida/rele
 - Editor IPTC completo (titolo, didascalia, autore, copyright, luogo…), anche su più foto con valori diversi
 - Modelli con variabili (`{date}`, `{camera}`, `{seq:4}`…), code replacement, keyword gerarchiche e
   libreria importabile da Lightroom
+- **Modelli XMP**: importa un file `.xmp` (ad esempio un modello di Photo Mechanic o Lightroom) e
+  applicalo a tutte le foto selezionate, con anteprima per scegliere campi e modo (sostituisci,
+  aggiungi, solo se vuoto); salvalo come modello, o esporta qualsiasi modello come file `.xmp` per
+  altri programmi
 - XMP nei sidecar dei RAW (conservando le regolazioni di Lightroom) e nei JPEG, più IPTC-IIM per i software
   più vecchi; scrittura atomica, mai sui dati dell'immagine
 
@@ -97,6 +101,10 @@ Tutte le versioni: [Releases](https://github.com/mcrescentini/lumina-lucida/rele
 - **Esporta**: predefiniti, posizione originale o cartella, sottocartella, nomi in conflitto,
   JPEG (qualità 0–12)/PNG/TIFF, lato lungo/corto, adatta, scala in px, cm o pollici con PPI, metodo di
   ricampionamento, rimozione della posizione, modello e parole chiave aggiuntive
+- **Invio ai server**: profili FTP, FTPS (TLS) e SFTP (password o chiave SSH); invia l'originale
+  (con RAW e sidecar XMP) o una copia fatta con un predefinito di esportazione, cartella remota e
+  nome con variabili, coda in background con avanzamento, nuovi tentativi e ripresa; password nel
+  portachiavi di sistema, foto già inviate segnate e filtrabili
 - Predefinito **HEIC → JPEG** ed esportazione rapida in background trascinando le foto su un predefinito
 - Nitidezza e filigrana, contact sheet PDF, stampa, galleria web
 - Palette comandi, scorciatoie personalizzabili, spazi di lavoro, script Rhai, controllo remoto da
