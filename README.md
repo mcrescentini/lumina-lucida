@@ -84,6 +84,8 @@ All versions: [Releases](https://github.com/mcrescentini/lumina-lucida/releases)
 
 ![Compare with focus peaking](docs/screenshots/en-compare.jpg)
 
+![XMP template preview](docs/screenshots/en-xmp.jpg)
+
 **Files, search, places**
 - Card import with renaming, dated folders, backup and an IPTC template
 - Copy/move RAW+JPEG+XMP groups, one-key Sort Manager, collections
@@ -113,6 +115,8 @@ All versions: [Releases](https://github.com/mcrescentini/lumina-lucida/releases)
 ![Metadata](docs/screenshots/en-metadata.jpg)
 
 ![Export](docs/screenshots/en-export.jpg)
+
+![Upload servers](docs/screenshots/en-upload.jpg)
 
 ## Build and run
 

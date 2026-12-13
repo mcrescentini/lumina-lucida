@@ -416,6 +416,9 @@ impl App {
                 self.output.open = None;
                 self.settings_open = false;
                 self.about_open = false;
+                self.metaui.xmp_import = None;
+                self.upload.servers_open = false;
+                self.upload.queue_open = false;
             }
             "export.preset" => {
                 let n: usize = arg.parse().map_err(|_| "export.preset <n>")?;

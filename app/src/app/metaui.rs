@@ -547,7 +547,7 @@ impl App {
         let targets = self.edit_targets().len();
         let loaded = self.metaui.loaded.clone().unwrap_or_default();
         let mixed = self.metaui.mixed.clone();
-        egui::Window::new(tf!("Importa XMP: {}", "Import XMP: {}", p.name)).id(egui::Id::new("xmp-import")).open(&mut open).default_size([760.0, 560.0]).show(ctx, |ui| {
+        egui::Window::new(tf!("Importa XMP: {}", "Import XMP: {}", p.name)).id(egui::Id::new("xmp-import")).open(&mut open).default_size([940.0, 600.0]).show(ctx, |ui| {
             let unknown: Vec<&str> = p.rows.iter().flat_map(|r| r.unknown.iter().map(String::as_str)).collect();
             if !unknown.is_empty() {
                 ui.colored_label(
@@ -583,9 +583,9 @@ impl App {
                             }
                         });
                         if f.multiline || r.edit.text.contains('\n') {
-                            ui.add_enabled(r.on, egui::TextEdit::multiline(&mut r.edit.text).desired_width(260.0).desired_rows(3));
+                            ui.add_enabled_ui(r.on, |ui| ui.add_sized([280.0, 64.0], egui::TextEdit::multiline(&mut r.edit.text)));
                         } else {
-                            ui.add_enabled(r.on, egui::TextEdit::singleline(&mut r.edit.text).desired_width(260.0));
+                            ui.add_enabled_ui(r.on, |ui| ui.add_sized([280.0, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut r.edit.text)));
                         }
                         let result = if !r.on {
                             RichText::new(r.note.unwrap_or(tx!("(non scritto)", "(not written)"))).color(theme::TEXT_DIM())

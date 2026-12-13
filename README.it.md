@@ -85,6 +85,8 @@ Tutte le versioni: [Releases](https://github.com/mcrescentini/lumina-lucida/rele
 
 ![Confronto con focus peaking](docs/screenshots/it-compare.jpg)
 
+![Anteprima di un modello XMP](docs/screenshots/it-xmp.jpg)
+
 **File, ricerca, luoghi**
 - Importazione da scheda con rinomina, cartelle per data, backup e modello IPTC
 - Copia/sposta a gruppi RAW+JPEG+XMP, smistamento con un tasto, collezioni
@@ -114,6 +116,8 @@ Tutte le versioni: [Releases](https://github.com/mcrescentini/lumina-lucida/rele
 ![Metadati](docs/screenshots/it-metadata.jpg)
 
 ![Esporta](docs/screenshots/it-export.jpg)
+
+![Server di invio](docs/screenshots/it-upload.jpg)
 
 ## Compilare e avviare
 

@@ -725,7 +725,32 @@ fn readme_screenshots() {
     // The environment is only touched when this test is run on its own.
     unsafe {
         std::env::set_var("LUCIDA_NO_REMOTE", "1");
+        std::env::set_var("LUCIDA_NO_KEYRING", "1");
     }
+    // A sample XMP template (as Photo Mechanic or Lightroom would save it) and a send log.
+    let scratch = tempfile::tempdir().unwrap();
+    let xmp = scratch.path().join("agency.xmp");
+    {
+        use crate::iptc::{Edit, Mode, Template};
+        let e = |f: &str, t: &str| Edit { field: f.into(), mode: Mode::Replace, text: t.into() };
+        let t = Template {
+            name: "Agency".into(),
+            edits: vec![
+                e("headline", "Italian landscapes"),
+                e("description", "Sample photo, Italy\n(Photo Anna Rossi/Studio Lucida)"),
+                e("creator", "Anna Rossi"),
+                e("credit", "Studio Lucida"),
+                e("source", "Studio Lucida"),
+                e("copyright", "© Studio Lucida"),
+                e("city", "Bologna"),
+                e("country", "Italia"),
+                e("keywords", "landscape, travel, Places|Italy"),
+                e("date_created", "2026-11-09"),
+            ],
+        };
+        std::fs::write(&xmp, crate::iptc::template_to_xmp(&t).unwrap().0).unwrap();
+    }
+    let log = std::sync::Arc::new(crate::upload::SentLog::open(&scratch.path().join("sent.redb")).unwrap());
     for lang in ["it", "en"] {
         unsafe {
             std::env::set_var("LUCIDA_LANG", lang);
@@ -774,6 +799,27 @@ fn readme_screenshots() {
             h.state_mut().act(a);
         }
         shot(&mut h, "export", 2.0);
+        h.state_mut().act("dialogs.close");
+        // XMP template applied to all the selected photos: the preview.
+        h.state_mut().act(&format!("meta.import_xmp.file {}", xmp.display()));
+        shot(&mut h, "xmp", 2.0);
+        h.state_mut().act("dialogs.close");
+        // Upload servers: an SFTP profile that sends JPEG copies made with an export preset.
+        let p = crate::upload::Profile {
+            name: "Agenzia / Agency".into(),
+            protocol: crate::upload::Protocol::Sftp,
+            host: "photos.example.com".into(),
+            port: 22,
+            user: "anna".into(),
+            auth: crate::upload::Auth::Key("~/.ssh/id_ed25519".into()),
+            remote_dir: "/incoming/{date:%Y-%m-%d}".into(),
+            payload: crate::upload::Payload::Export("HEIC → JPEG".into()),
+            rename: "{date:%Y%m%d}_{city}_{seq:3}".into(),
+            ..Default::default()
+        };
+        h.state_mut().upload_test_setup(p, log.clone());
+        h.state_mut().act("upload.servers");
+        shot(&mut h, "upload", 2.0);
         h.state_mut().act("dialogs.close");
     }
 }
