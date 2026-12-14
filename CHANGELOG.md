@@ -6,6 +6,13 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+## 0.2.1 – 2026-12-14
+
+### Changed
+- The macOS DMG is signed with the Developer ID certificate and notarized by Apple: it opens
+  without Gatekeeper warnings.
+- Wider fields in the XMP import preview.
+
 ## 0.2.0 – 2026-12-12
 
 ### Added
