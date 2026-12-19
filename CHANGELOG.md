@@ -6,6 +6,8 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+## 0.2.2 – 2026-12-19
+
 ### Added
 - **Update notice**: at startup Lucida asks GitHub for the latest release and, when there is a
   newer one, shows a window with its notes and *Download* (the DMG or MSI for this system),
