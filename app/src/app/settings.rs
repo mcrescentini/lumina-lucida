@@ -75,7 +75,7 @@ impl App {
             ui.checkbox(&mut self.prefs.check_updates, tx!("Controlla gli aggiornamenti all'avvio", "Check for updates at startup"));
             ui.horizontal(|ui| {
                 ui.label(tx!("Indirizzo", "Address"));
-                ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text("https://…/latest.json").desired_width(280.0));
+                ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text(tx!("GitHub (predefinito)", "GitHub (default)")).desired_width(280.0));
             });
             ui.separator();
             ui.horizontal(|ui| {

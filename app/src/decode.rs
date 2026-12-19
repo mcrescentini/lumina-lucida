@@ -62,6 +62,8 @@ pub struct FullData {
     pub orientation: u8,
     /// Decoded source size in pixels (before orientation).
     pub size: [usize; 2],
+    /// The textures hold fewer pixels than `size` (a RAW developed at screen detail).
+    pub reduced: bool,
     /// Where the pixels came from, e.g. "Anteprima incorporata 1920×1280".
     pub source: String,
     pub exif: Vec<(String, String)>,
@@ -558,14 +560,69 @@ pub fn fit(src: Rgb, max: u32) -> Rgb {
     Rgb { w: nw as usize, h: nh as usize, px: to.into_vec() }
 }
 
+/// [`fit`] without taking the source (a copy when it already fits).
+pub fn fit_ref(src: &Rgb, max: u32) -> Rgb {
+    let long = src.w.max(src.h) as u32;
+    if long <= max || src.w == 0 || src.h == 0 {
+        return Rgb { w: src.w, h: src.h, px: src.px.clone() };
+    }
+    let s = f64::from(max) / f64::from(long);
+    let nw = ((src.w as f64 * s).round() as u32).max(1);
+    let nh = ((src.h as f64 * s).round() as u32).max(1);
+    let Ok(from) = fr::images::ImageRef::new(src.w as u32, src.h as u32, &src.px, fr::PixelType::U8x3) else {
+        return Rgb { w: 0, h: 0, px: Vec::new() };
+    };
+    let mut to = fr::images::Image::new(nw, nh, fr::PixelType::U8x3);
+    let opts = fr::ResizeOptions::new().resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::Bilinear));
+    if fr::Resizer::new().resize(&from, &mut to, Some(&opts)).is_err() {
+        return Rgb { w: 0, h: 0, px: Vec::new() };
+    }
+    Rgb { w: nw as usize, h: nh as usize, px: to.into_vec() }
+}
+
+/// RGB → RGBA texture pixels, on every core (a full-size RAW is tens of megapixels).
 fn to_color(rgb: &Rgb) -> ColorImage {
-    ColorImage::from_rgb([rgb.w, rgb.h], &rgb.px)
+    let n = rgb.w * rgb.h;
+    let mut pixels = vec![egui::Color32::BLACK; n];
+    let per = n.div_ceil(num_cpus::get().max(1)).max(1 << 16);
+    std::thread::scope(|sc| {
+        for (out, src) in pixels.chunks_mut(per).zip(rgb.px.chunks(per * 3)) {
+            sc.spawn(move || {
+                for (o, p) in out.iter_mut().zip(src.as_chunks::<3>().0) {
+                    *o = egui::Color32::from_rgb(p[0], p[1], p[2]);
+                }
+            });
+        }
+    });
+    ColorImage::new([rgb.w, rgb.h], pixels)
 }
 
 fn exif_orientation(bytes: &[u8]) -> Option<u8> {
     let e = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)).ok()?;
     let f = e.get_field(exif::Tag::Orientation, exif::In::PRIMARY)?;
     f.value.get_uint(0).map(|v| v as u8)
+}
+
+/// An embedded RAW preview decoded to sRGB, as stored (not yet oriented).
+fn preview_srgb(bytes: &[u8], jpeg: &[u8]) -> Result<Rgb, String> {
+    let mut rgb = decode_jpeg(jpeg)?;
+    // Previews carry no profile of their own; the RAW's EXIF says sRGB or Adobe RGB.
+    if let Some(icc) = jpeg_icc(jpeg) {
+        to_srgb_icc(&mut rgb, &icc);
+    } else if lucida_raw::embedded_preview_color_space(bytes) == Some(lucida_raw::PreviewColorSpace::AdobeRgb) {
+        convert_to_srgb(&mut rgb, lucida_cms::Builtin::AdobeRgbCompat.profile());
+    }
+    Ok(rgb)
+}
+
+/// The camera's own rendering of a RAW, upright: its largest embedded preview, as the reference
+/// a developed RAW's colour and tone are fitted to.
+fn camera_reference(bytes: &[u8]) -> Option<Rgb> {
+    let previews = lucida_raw::embedded_previews(bytes);
+    let big = previews.iter().max_by_key(|p| u64::from(p.width) * u64::from(p.height))?;
+    let rgb = preview_srgb(bytes, big.jpeg).ok()?;
+    let o = lucida_raw::orientation(bytes).map(|o| o as u8).unwrap_or(1);
+    Some(crate::output::orient(rgb, o))
 }
 
 /// Source pixels plus orientation and a human description of the source.
@@ -584,13 +641,7 @@ fn load_source(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String)
             .or_else(|| previews.iter().max_by_key(|p| u64::from(p.width) * u64::from(p.height)))
             .expect("non-empty");
         let orientation = lucida_raw::orientation(bytes).map(|o| o as u8).unwrap_or(1);
-        let mut rgb = decode_jpeg(pick.jpeg)?;
-        // Previews carry no profile of their own; the RAW's EXIF says sRGB or Adobe RGB.
-        if let Some(icc) = jpeg_icc(pick.jpeg) {
-            to_srgb_icc(&mut rgb, &icc);
-        } else if lucida_raw::embedded_preview_color_space(bytes) == Some(lucida_raw::PreviewColorSpace::AdobeRgb) {
-            convert_to_srgb(&mut rgb, lucida_cms::Builtin::AdobeRgbCompat.profile());
-        }
+        let rgb = preview_srgb(bytes, pick.jpeg)?;
         let desc = format!("Anteprima incorporata {}×{}", rgb.w, rgb.h);
         Ok((rgb, orientation, desc))
     } else if catalog::is_jpeg(path) || (bytes.starts_with(&[0xFF, 0xD8, 0xFF]) && !matches!(catalog::ext_of(path).as_str(), "mpo" | "jps")) {
@@ -727,14 +778,33 @@ impl From<DevelopError> for String {
 /// Develops a RAW file; on macOS, a variant Lucida's decoder doesn't read is developed by the
 /// system's RAW engine instead. Returns the pixels, the orientation still to apply, a description.
 pub fn develop_file(path: &Path, bytes: &[u8], want: u32) -> Result<(Rgb, u8, String), String> {
-    match develop(bytes, want) {
-        Ok((rgb, d)) => Ok((rgb, 1, d)),
+    develop_file_at(path, bytes, want, Detail::Full).map(|(rgb, o, d, _)| (rgb, o, d))
+}
+
+/// How much of the sensor's resolution a development keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Every pixel (100 % view, export).
+    Full,
+    /// 2×2 sensor pixels binned into one (half the width and height): about four times faster,
+    /// and still larger than the screen of a 24 MP or bigger sensor.
+    Screen,
+}
+
+/// Pixels, orientation still to apply, description, and the full-resolution size when the
+/// pixels are fewer (screen detail).
+type DevelopedFile = (Rgb, u8, String, Option<[usize; 2]>);
+
+/// [`develop_file`] at `detail`.
+fn develop_file_at(path: &Path, bytes: &[u8], want: u32, detail: Detail) -> Result<DevelopedFile, String> {
+    match develop_at(bytes, want, detail) {
+        Ok((rgb, d, full)) => Ok((rgb, 1, d, full)),
         #[cfg(target_os = "macos")]
         Err(DevelopError::Unsupported(m)) => match develop_system(path) {
             Ok(rgb) => {
                 // The TIFF carries the RAW's orientation and its decoding applies it already.
                 let desc = format!("RAW sviluppato da macOS {}×{}", rgb.w, rgb.h);
-                Ok((rgb, 1, desc))
+                Ok((rgb, 1, desc, None))
             }
             Err(e) => {
                 log::warn!("{}: macOS RAW engine: {e}", path.display());
@@ -770,31 +840,58 @@ fn develop_system(path: &Path) -> Result<Rgb, String> {
     decode_other(&bytes.map_err(|e| e.to_string())?)
 }
 
+#[cfg(test)]
 pub fn develop(bytes: &[u8], want: u32) -> Result<(Rgb, String), DevelopError> {
-    let opts = lucida_raw::DevelopOptions {
+    develop_at(bytes, want, Detail::Full).map(|(rgb, d, _)| (rgb, d))
+}
+
+fn develop_at(bytes: &[u8], want: u32, detail: Detail) -> Result<(Rgb, String, Option<[usize; 2]>), DevelopError> {
+    let mut opts = lucida_raw::DevelopOptions {
         demosaic: if want <= THUMB_PX { lucida_raw::Demosaic::Bilinear } else { lucida_raw::Demosaic::Mhc },
         orient: true,
         limits: lucida_raw::Limits { max_pixels: MAX_PIXELS, max_alloc: MAX_ALLOC, ..Default::default() },
+        // 8-bit sRGB straight from the development, in the same pass.
+        srgb8: true,
         ..Default::default()
     };
-    let d = lucida_raw::develop(bytes, &opts).map_err(|e| match e {
+    let raw_err = |e| match e {
         lucida_raw::RawError::Unsupported(m) => DevelopError::Unsupported(m),
         e => DevelopError::Other(format!("{e:?}")),
-    })?;
+    };
+    let sensor = lucida_raw::decode(bytes, &opts.limits).map_err(raw_err)?;
+    // Match the camera's JPEG (its colour and contrast), so that swapping the embedded preview for
+    // the developed RAW only adds detail; when the fit is rejected the neutral rendering stays.
+    if let Some(r) = camera_reference(bytes) {
+        let reference = lucida_raw::Reference { width: r.w as u32, height: r.h as u32, rgb: &r.px };
+        match lucida_raw::fit_look(&sensor, &opts, &reference) {
+            Ok(look) => opts.camera_look = Some(look),
+            Err(e) => log::info!("{e}"),
+        }
+    }
+    // Screen detail: binned Bayer data (other sensors, e.g. X-Trans, develop in full).
+    let half = if detail == Detail::Screen { lucida_raw::half_size(&sensor) } else { None };
+    let d = lucida_raw::develop_sensor(half.as_ref().unwrap_or(&sensor), &opts).map_err(raw_err)?;
     let (w, h) = (d.width as usize, d.height as usize);
-    let prophoto = lucida_cms::Builtin::ProPhotoCompat.profile();
-    let t = lucida_cms::Transform::new(prophoto, lucida_cms::builtin::srgb(), lucida_cms::Intent::Perceptual, true).map_err(|e| DevelopError::Other(format!("{e:?}")))?;
-    let mut out16 = vec![0u16; d.rgb.len()];
-    t.convert_u16(&d.rgb, 3, &mut out16, 3, false);
-    let px = out16.iter().map(|v| (v >> 8) as u8).collect();
-    Ok((Rgb { w, h, px }, format!("RAW sviluppato {w}×{h}")))
+    let rgb = Rgb { w, h, px: d.srgb8 };
+    if half.is_none() {
+        return Ok((rgb, format!("RAW sviluppato {w}×{h}"), None));
+    }
+    let (cw, ch) = (sensor.crop.width, sensor.crop.height);
+    let full = if (5..=8).contains(&sensor.orientation) { [ch, cw] } else { [cw, ch] };
+    Ok((rgb, format!("RAW sviluppato {}×{} a metà risoluzione", full[0], full[1]), Some(full)))
 }
 
 /// Full decode of a RAW from its sensor data (used on request when the preview is small).
-pub fn full_developed(path: &Path) -> Result<FullData, String> {
+pub fn full_developed(path: &Path, detail: Detail) -> Result<FullData, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let (rgb, o, source) = develop_file(path, &bytes, u32::MAX)?;
-    finish_full(rgb, o, source, exif_summary(&bytes, path))
+    let (rgb, o, source, full) = develop_file_at(path, &bytes, u32::MAX, detail)?;
+    let mut f = finish_full(rgb, o, source, exif_summary(&bytes, path))?;
+    if let Some(size) = full {
+        // Shown at its real size: the textures are half of it until the full development.
+        f.size = size;
+        f.reduced = true;
+    }
+    Ok(f)
 }
 
 pub fn full(path: &Path) -> Result<FullData, String> {
@@ -840,30 +937,34 @@ fn animation(bytes: &[u8], gif: bool) -> Vec<(ColorImage, u32)> {
 fn finish_full(rgb: Rgb, orientation: u8, source: String, exif: Vec<(String, String)>) -> Result<FullData, String> {
     let size = [rgb.w, rgb.h];
     let long = rgb.w.max(rgb.h) as u32;
-    let small = fit(Rgb { w: rgb.w, h: rgb.h, px: rgb.px.clone() }, OVERLAY_PX);
+    // Each level is resized from the next larger one, never copying the full image.
+    let (mut screen_rgb, full_rgb) = if long > SCREEN_PX {
+        let full_rgb = fit(rgb, MAX_TEXTURE_PX);
+        (fit_ref(&full_rgb, SCREEN_PX), Some(full_rgb))
+    } else {
+        (rgb, None)
+    };
+    let small = fit_ref(&screen_rgb, OVERLAY_PX);
     let histogram = histogram(&small);
     let clipping = clipping_overlay(&small);
     let peaking = peaking_overlay(&small);
-    let (screen_rgb, full) = if long > SCREEN_PX {
-        let mut full_rgb = fit(rgb, MAX_TEXTURE_PX);
-        let mut screen_rgb = fit(Rgb { w: full_rgb.w, h: full_rgb.h, px: full_rgb.px.clone() }, SCREEN_PX);
-        to_display(&mut full_rgb);
-        to_display(&mut screen_rgb);
-        (screen_rgb, Some(to_color(&full_rgb)))
-    } else {
-        let mut rgb = rgb;
-        to_display(&mut rgb);
-        (rgb, None)
-    };
+    drop(small);
+    let full = full_rgb.map(|mut f| {
+        to_display(&mut f);
+        to_color(&f)
+    });
+    to_display(&mut screen_rgb);
     let mut levels = Vec::new();
     let mut cur = screen_rgb.w.max(screen_rgb.h) as u32 / 2;
+    let mut prev: Option<Rgb> = None;
     while cur >= 700 {
-        let l = fit(Rgb { w: screen_rgb.w, h: screen_rgb.h, px: screen_rgb.px.clone() }, cur);
+        let l = fit_ref(prev.as_ref().unwrap_or(&screen_rgb), cur);
         levels.push(to_color(&l));
+        prev = Some(l);
         cur /= 2;
     }
     let screen = to_color(&screen_rgb);
-    Ok(FullData { screen, full, frames: Vec::new(), levels, orientation, size, source, exif, histogram, clipping, peaking })
+    Ok(FullData { screen, full, frames: Vec::new(), levels, orientation, size, reduced: false, source, exif, histogram, clipping, peaking })
 }
 
 /// A readable EXIF value: text fields keep only their first non-empty string (some cameras pad
@@ -914,3 +1015,4 @@ pub fn exif_summary(bytes: &[u8], path: &Path) -> Vec<(String, String)> {
     push("Compensazione", get(exif::Tag::ExposureBiasValue));
     out
 }
+

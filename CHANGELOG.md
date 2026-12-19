@@ -6,6 +6,24 @@ All notable changes to Lucida are listed here. The format follows
 
 ## Unreleased
 
+### Added
+- **Update notice**: at startup Lucida asks GitHub for the latest release and, when there is a
+  newer one, shows a window with its notes and *Download* (the DMG or MSI for this system),
+  *Remind me later* and *Skip this version*. On by default (also for existing settings, once);
+  it can be turned off in Settings, and the address is optional (empty: GitHub).
+
+### Changed
+- A RAW whose embedded preview is small (Sony 1616 px, DJI) is developed with the colour and
+  contrast fitted to the camera's own JPEG: no colour jump when the preview is replaced.
+- Faster RAW browsing: the photo is first developed at half resolution (2×2 binning, about four
+  times faster) and in full when zooming past it, with the loupe or with D; the next and the
+  previous photo are developed ahead; the conversion to 8-bit sRGB happens inside the
+  development, and preparing the screen textures no longer copies the full image.
+
+### Fixed
+- A developed RAW dropped from memory is developed again when you come back to it, instead of
+  staying on the small preview.
+
 ## 0.2.1 – 2026-12-14
 
 ### Changed

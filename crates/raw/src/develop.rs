@@ -8,7 +8,7 @@ use crate::color::{self, Mat3};
 use crate::demosaic::{Demosaic, PAD, Padded, Pattern, demosaic, demosaic_cfa};
 use crate::error::{RawError, Result};
 use crate::look::{CameraLook, ToneCurve};
-use crate::sensor::Sensor;
+use crate::sensor::{BlackLevels, Rect, Sensor};
 use crate::tone::{Haze, Tone, ToneMap, black_level};
 use crate::{Limits, RawFormat, par};
 
@@ -40,6 +40,9 @@ pub struct DevelopOptions {
     /// A colour rendering fitted to the camera's own JPEG ([`crate::fit_look`]). When set it
     /// replaces the file's colour calibration (or the neutral fallback) and adds its tone curve.
     pub camera_look: Option<CameraLook>,
+    /// Output 8-bit sRGB in [`Developed::srgb8`] (one pass, for display) instead of 16-bit
+    /// gamma-1.8 ProPhoto RGB in [`Developed::rgb`].
+    pub srgb8: bool,
 }
 
 impl Default for DevelopOptions {
@@ -52,6 +55,7 @@ impl Default for DevelopOptions {
             tone: Tone::default(),
             limits: Limits::default(),
             camera_look: None,
+            srgb8: false,
         }
     }
 }
@@ -80,8 +84,11 @@ pub struct RawInfo {
 pub struct Developed {
     pub width: u32,
     pub height: u32,
-    /// Interleaved RGB, `width * height * 3` samples.
+    /// Interleaved gamma-1.8 ProPhoto RGB, `width * height * 3` samples (empty with
+    /// [`DevelopOptions::srgb8`]).
     pub rgb: Vec<u16>,
+    /// Interleaved 8-bit sRGB, `width * height * 3` samples, with [`DevelopOptions::srgb8`].
+    pub srgb8: Vec<u8>,
     pub info: RawInfo,
     /// Notes about anything approximated or not applied.
     pub warnings: Vec<String>,
@@ -189,6 +196,71 @@ pub(crate) fn resolve_neutral(s: &Sensor, opts: &DevelopOptions, sc: &Scale, war
         WhiteBalance::Multipliers(m) => {
             normalize(m.map(|v| 1.0 / v)).ok_or_else(|| RawError::Malformed("white-balance multipliers must be positive".into()))?
         }
+    })
+}
+
+/// A half-size copy of Bayer sensor data for a fast, screen-sized development: each 2×2 CFA
+/// quad becomes one RGB pixel (no demosaic), as normalized linear data (black 0, white 65535).
+/// `None` when the data is not Bayer or carries lens-shading gain maps, which are positioned on
+/// the full-size grid: develop the full sensor then.
+pub fn half_size(s: &Sensor) -> Option<Sensor> {
+    let cfa = s.cfa.as_ref().filter(|c| c.is_bayer())?;
+    if s.samples != 1 || !s.gain_maps.is_empty() || !s.gain_maps_rgb.is_empty() {
+        return None;
+    }
+    let c = s.crop;
+    let (w, h) = (c.width / 2, c.height / 2);
+    if w == 0 || h == 0 || c.x + c.width > s.width || c.y + c.height > s.height || s.data.len() < s.width * s.height {
+        return None;
+    }
+    // Which quad position holds which colour (the pattern repeats every 2 pixels from the crop).
+    let colors = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| usize::from(cfa.color(c.x + dx, c.y + dy)).min(2));
+    if (0..3).any(|k| !colors.contains(&k)) {
+        return None;
+    }
+    let sc = Scale::new(s);
+    let mut data = vec![0u16; w * h * 3];
+    let band = par::band_rows(w * 3);
+    par::chunks_mut(&mut data, band * w * 3, |b, chunk| {
+        for (r, row) in chunk.chunks_exact_mut(w * 3).enumerate() {
+            let y = c.y + (b * band + r) * 2;
+            for (i, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let x = c.x + i * 2;
+                let mut sum = [0.0f32; 3];
+                let mut n = [0u8; 3];
+                for (q, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                    sum[colors[q]] += sc.value(x + dx, y + dy, 0).clamp(0.0, 1.0);
+                    n[colors[q]] += 1;
+                }
+                for k in 0..3 {
+                    px[k] = (sum[k] / f32::from(n[k]) * 65535.0 + 0.5) as u16;
+                }
+            }
+        }
+    });
+    Some(Sensor {
+        format: s.format,
+        make: s.make.clone(),
+        model: s.model.clone(),
+        width: w,
+        height: h,
+        samples: 3,
+        data,
+        cfa: None,
+        linearization: None,
+        black: BlackLevels::uniform(0.0),
+        white: [65535.0; 3],
+        active: Rect::new(0, 0, w, h),
+        crop: Rect::new(0, 0, w, h),
+        color: s.color.clone(),
+        camera_wb: s.camera_wb,
+        orientation: s.orientation,
+        baseline_exposure: s.baseline_exposure,
+        gain_maps: Vec::new(),
+        gain_maps_rgb: Vec::new(),
+        tone_curve: s.tone_curve.clone(),
+        black_point: s.black_point,
+        warnings: s.warnings.clone(),
     })
 }
 
@@ -381,36 +453,77 @@ pub fn develop_sensor(s: &Sensor, opts: &DevelopOptions) -> Result<Developed> {
         // Dehaze it fell to almost 0, and Dehaze darkened less than Photoshop's).
         m.black = black_level(w, h, |i| lum(&pro(&rgb[i * 3..i * 3 + 3])), s.black_point);
     }
-    let mut out = vec![0u16; w * h * 3];
+    let pixel = |b: usize, i: usize, p: &[f32]| {
+        let mut v = linear(b * band * w + i, p);
+        if let Some(m) = &map {
+            let g = m.gain(i % w, b * band + i / w, lum(&v));
+            // The black point first, as Camera Raw: lifting before it would flatten the
+            // deepest shadows' contrast.
+            v = v.map(|c| m.unblack(c) * g);
+        }
+        v
+    };
     let lut = match look {
         Some(l) => GammaLut::with_tone(l.tone.as_ref()),
         None => GammaLut::with_curve(&s.tone_curve),
     };
-    par::chunks_mut(&mut out, band * w * 3, |b, chunk| {
-        let start = b * band * w * 3;
-        let src = &rgb[start..start + chunk.len()];
-        for (i, (o, p)) in chunk.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0).enumerate() {
-            let mut v = linear(b * band * w + i, p);
-            if let Some(m) = &map {
-                let g = m.gain(i % w, b * band + i / w, lum(&v));
-                // The black point first, as Camera Raw: lifting before it would flatten the
-                // deepest shadows' contrast.
-                v = v.map(|c| m.unblack(c) * g);
+    let (mut out, mut out8) = (Vec::new(), Vec::new());
+    if opts.srgb8 {
+        // The tone curve on linear ProPhoto (as the 16-bit path), then ProPhoto → linear sRGB,
+        // clipped, and the sRGB encoding: what a colour-managed ProPhoto → sRGB conversion of
+        // the 16-bit output gives, without the intermediate image.
+        let tone = match look {
+            Some(l) => GammaLut::linear_tone(l.tone.as_ref()),
+            None => GammaLut::linear_curve(&s.tone_curve),
+        };
+        let (Some(from_srgb), Some(to_pro)) = (color::invert(&color::srgb_to_xyz_d50()), color::invert(&color::xyz_d50_to_prophoto())) else {
+            return Err(RawError::malformed("singular sRGB or ProPhoto matrix"));
+        };
+        let m = color::mul(&from_srgb, &to_pro);
+        let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
+        let enc = SrgbLut::new();
+        out8 = vec![0u8; w * h * 3];
+        par::chunks_mut(&mut out8, band * w * 3, |b, chunk| {
+            let start = b * band * w * 3;
+            let src = &rgb[start..start + chunk.len()];
+            for (i, (o, p)) in chunk.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0).enumerate() {
+                let t = pixel(b, i, p).map(|c| tone.value(c));
+                for k in 0..3 {
+                    o[k] = enc.encode(m[k][0] * t[0] + m[k][1] * t[1] + m[k][2] * t[2]);
+                }
             }
-            for k in 0..3 {
-                o[k] = lut.encode(v[k]);
+        });
+    } else {
+        out = vec![0u16; w * h * 3];
+        par::chunks_mut(&mut out, band * w * 3, |b, chunk| {
+            let start = b * band * w * 3;
+            let src = &rgb[start..start + chunk.len()];
+            for (i, (o, p)) in chunk.as_chunks_mut::<3>().0.iter_mut().zip(src.as_chunks::<3>().0).enumerate() {
+                let v = pixel(b, i, p);
+                for k in 0..3 {
+                    o[k] = lut.encode(v[k]);
+                }
             }
-        }
-    });
+        });
+    }
     rgb.clear();
     rgb.shrink_to_fit();
 
-    let (out, ow, oh) = if opts.orient { orient(out, w, h, s.orientation) } else { (out, w, h) };
+    let (out, out8, ow, oh) = if !opts.orient {
+        (out, out8, w, h)
+    } else if opts.srgb8 {
+        let (o, ow, oh) = orient(out8, w, h, s.orientation);
+        (out, o, ow, oh)
+    } else {
+        let (o, ow, oh) = orient(out, w, h, s.orientation);
+        (o, out8, ow, oh)
+    };
     let nmax = mult.iter().cloned().fold(f32::MAX, f32::min).max(1e-6);
     Ok(Developed {
         width: ow as u32,
         height: oh as u32,
         rgb: out,
+        srgb8: out8,
         info: RawInfo {
             format: s.format,
             make: s.make.clone(),
@@ -554,6 +667,39 @@ impl GammaLut {
         GammaLut { table }
     }
 
+    /// The tone curve alone, linear in and out (for the sRGB output).
+    fn linear_curve(curve: &[[f32; 2]]) -> Self {
+        let table = (0..=GAMMA_STEPS + 1)
+            .map(|i| {
+                let s = (i as f32 / GAMMA_STEPS as f32).min(1.0);
+                tone(curve, s * s).clamp(0.0, 1.0)
+            })
+            .collect();
+        GammaLut { table }
+    }
+
+    /// A fitted [`ToneCurve`] alone, linear in and out (`None`: identity).
+    fn linear_tone(t: Option<&ToneCurve>) -> Self {
+        let table = (0..=GAMMA_STEPS + 1)
+            .map(|i| {
+                let s = (i as f64 / GAMMA_STEPS as f64).min(1.0);
+                t.map_or(s * s, |t| t.eval(s * s).clamp(0.0, 1.0)) as f32
+            })
+            .collect();
+        GammaLut { table }
+    }
+
+    /// Linear 0..1 through a `linear_*` table.
+    #[inline]
+    fn value(&self, v: f32) -> f32 {
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        let x = v.sqrt() * GAMMA_STEPS as f32;
+        let i = (x as usize).min(GAMMA_STEPS);
+        let f = x - i as f32;
+        let (a, b) = (self.table[i], self.table[i + 1]);
+        a + (b - a) * f
+    }
+
     #[inline]
     fn encode(&self, v: f32) -> u16 {
         let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
@@ -562,6 +708,34 @@ impl GammaLut {
         let f = x - i as f32;
         let (a, b) = (self.table[i], self.table[i + 1]);
         (a + (b - a) * f + 0.5) as u16
+    }
+}
+
+/// Linear 0..1 → 8-bit sRGB code, tabulated over `sqrt(v)` like [`GammaLut`].
+struct SrgbLut {
+    table: Vec<f32>,
+}
+
+impl SrgbLut {
+    fn new() -> Self {
+        let table = (0..=GAMMA_STEPS + 1)
+            .map(|i| {
+                let v = ((i as f64 / GAMMA_STEPS as f64).min(1.0)).powi(2);
+                let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                (e * 255.0) as f32
+            })
+            .collect();
+        SrgbLut { table }
+    }
+
+    #[inline]
+    fn encode(&self, v: f32) -> u8 {
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        let x = v.sqrt() * GAMMA_STEPS as f32;
+        let i = (x as usize).min(GAMMA_STEPS);
+        let f = x - i as f32;
+        let (a, b) = (self.table[i], self.table[i + 1]);
+        (a + (b - a) * f + 0.5) as u8
     }
 }
 
@@ -599,13 +773,13 @@ pub(crate) fn source_xy(o: u16, w: usize, h: usize, x2: usize, y2: usize) -> (us
 }
 
 /// Applies a TIFF orientation (1–8) to interleaved RGB.
-pub(crate) fn orient(src: Vec<u16>, w: usize, h: usize, o: u16) -> (Vec<u16>, usize, usize) {
+pub(crate) fn orient<T: Copy + Default + Send + Sync>(src: Vec<T>, w: usize, h: usize, o: u16) -> (Vec<T>, usize, usize) {
     if !(2..=8).contains(&o) {
         return (src, w, h);
     }
     let swap = o >= 5;
     let (ow, oh) = if swap { (h, w) } else { (w, h) };
-    let mut out = vec![0u16; src.len()];
+    let mut out = vec![T::default(); src.len()];
     let band = par::band_rows(ow);
     par::chunks_mut(&mut out, band * ow * 3, |b, chunk| {
         for (r, row) in chunk.chunks_exact_mut(ow * 3).enumerate() {
@@ -631,6 +805,102 @@ pub(crate) fn orient(src: Vec<u16>, w: usize, h: usize, o: u16) -> (Vec<u16>, us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A smooth RGGB scene (`w`×`h`), decoded from a synthetic DNG.
+    fn smooth_sensor(w: usize, h: usize, orientation: u16) -> Sensor {
+        let data: Vec<u16> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let base = match (x % 2, y % 2) {
+                    (0, 0) => 9000.0,
+                    (1, 1) => 6000.0,
+                    _ => 14000.0,
+                };
+                (base * (1.0 + x as f64 / w as f64) * (1.0 + 0.5 * y as f64 / h as f64)) as u16
+            })
+            .collect();
+        let spec = crate::testgen::DngSpec { orientation, ..crate::testgen::DngSpec::cfa(w, h, data) };
+        crate::decode(&spec.build(), &Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn half_size_matches_the_full_development() {
+        let s = smooth_sensor(64, 48, 1);
+        let half = half_size(&s).unwrap();
+        assert_eq!((half.width, half.height, half.samples), (32, 24, 3));
+        let opts = DevelopOptions { demosaic: Demosaic::Bilinear, ..Default::default() };
+        let full = develop_sensor(&s, &opts).unwrap();
+        let small = develop_sensor(&half, &opts).unwrap();
+        assert_eq!((small.width, small.height), (32, 24));
+        // Away from the borders, each binned pixel matches the mean of its 2×2 full pixels.
+        let mut worst = 0i32;
+        for y in 2..22 {
+            for x in 2..30 {
+                for k in 0..3 {
+                    let at = |xx: usize, yy: usize| i32::from(full.rgb[(yy * 64 + xx) * 3 + k]);
+                    let mean = (at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1)) / 4;
+                    worst = worst.max((mean - i32::from(small.rgb[(y * 32 + x) * 3 + k])).abs());
+                }
+            }
+        }
+        assert!(worst < 900, "binned differs by {worst} of 65535");
+    }
+
+    #[test]
+    fn half_size_keeps_the_orientation() {
+        let s = smooth_sensor(64, 48, 6);
+        let d = develop_sensor(&half_size(&s).unwrap(), &DevelopOptions::default()).unwrap();
+        assert_eq!((d.width, d.height), (24, 32));
+    }
+
+    #[test]
+    fn half_size_needs_bayer_data_without_gain_maps() {
+        let mut s = smooth_sensor(16, 16, 1);
+        s.gain_maps_rgb.push(crate::opcodes::GainMap {
+            top: 0,
+            left: 0,
+            bottom: 16,
+            right: 16,
+            plane: 0,
+            planes: 3,
+            row_pitch: 1,
+            col_pitch: 1,
+            points_v: 1,
+            points_h: 1,
+            spacing_v: 1.0,
+            spacing_h: 1.0,
+            origin_v: 0.0,
+            origin_h: 0.0,
+            map_planes: 1,
+            gains: vec![1.0],
+        });
+        assert!(half_size(&s).is_none());
+        let mono = crate::decode(&crate::testgen::DngSpec::monochrome(16, 16, vec![1000; 256]).build(), &Limits::default()).unwrap();
+        assert!(half_size(&mono).is_none());
+    }
+
+    #[test]
+    fn srgb8_matches_the_prophoto_output_converted() {
+        let s = smooth_sensor(64, 48, 1);
+        let opts = DevelopOptions { demosaic: Demosaic::Bilinear, ..Default::default() };
+        let pro = develop_sensor(&s, &opts).unwrap();
+        let srgb = develop_sensor(&s, &DevelopOptions { srgb8: true, ..opts }).unwrap();
+        assert!(srgb.rgb.is_empty());
+        assert_eq!(srgb.srgb8.len(), pro.rgb.len());
+        let m = color::mul(&color::invert(&color::srgb_to_xyz_d50()).unwrap(), &color::invert(&color::xyz_d50_to_prophoto()).unwrap());
+        let enc = |v: f64| {
+            let v = v.clamp(0.0, 1.0);
+            let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (e * 255.0).round() as i32
+        };
+        for (p, o) in pro.rgb.as_chunks::<3>().0.iter().zip(srgb.srgb8.as_chunks::<3>().0) {
+            let lin = p.map(|v| (f64::from(v) / 65535.0).powf(1.8));
+            let want = color::apply(&m, lin).map(enc);
+            for k in 0..3 {
+                assert!((want[k] - i32::from(o[k])).abs() <= 1, "{want:?} vs {o:?}");
+            }
+        }
+    }
 
     #[test]
     fn hundred_megapixel_bayer_fits_without_raising_default_limits() {

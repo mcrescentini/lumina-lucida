@@ -14,8 +14,10 @@ use crate::meta::{self, Meta};
 pub enum Kind {
     Thumb,
     Full,
-    /// Full resolution developed from the RAW sensor data.
+    /// The RAW sensor data developed at screen detail (2×2 binned: fast).
     Develop,
+    /// The RAW sensor data developed at full resolution (zoom to 100 %, D).
+    DevelopFull,
 }
 
 struct Job {
@@ -95,7 +97,7 @@ impl Loader {
             q.quick.push(Job { epoch, idx, path: path.clone(), kind });
         }
         let list = match kind {
-            Kind::Full | Kind::Develop => &mut q.full,
+            Kind::Full | Kind::Develop | Kind::DevelopFull => &mut q.full,
             Kind::Thumb => &mut q.thumbs,
         };
         list.retain(|j| j.idx != idx);
@@ -187,7 +189,8 @@ fn worker(q: &(Mutex<Queue>, Condvar), tx: &Sender<Done>, ctx: &egui::Context, c
         let result = std::panic::catch_unwind(|| match kind {
             Kind::Thumb => crate::cache::thumb(cache_dir, &path).map(|data| Done::Thumb { epoch, idx, data }),
             Kind::Full => decode::full(&path).map(|data| Done::Full { epoch, idx, data: Box::new(data) }),
-            Kind::Develop => decode::full_developed(&path).map(|data| Done::Full { epoch, idx, data: Box::new(data) }),
+            Kind::Develop => decode::full_developed(&path, decode::Detail::Screen).map(|data| Done::Full { epoch, idx, data: Box::new(data) }),
+            Kind::DevelopFull => decode::full_developed(&path, decode::Detail::Full).map(|data| Done::Full { epoch, idx, data: Box::new(data) }),
         });
         let done = match result {
             Ok(Ok(d)) => d,

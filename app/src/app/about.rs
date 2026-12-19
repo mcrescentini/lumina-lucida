@@ -158,15 +158,15 @@ impl App {
         ui.checkbox(&mut self.prefs.check_updates, tx!("Controlla gli aggiornamenti all'avvio", "Check for updates at startup"));
         ui.horizontal(|ui| {
             ui.label(tx!("Indirizzo", "Address"));
-            ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text("https://…/latest.json").desired_width(240.0));
-            if ui.add_enabled(!self.prefs.update_url.trim().is_empty() && self.update_rx.is_none(), egui::Button::new(tx!("Controlla ora", "Check now"))).clicked() {
-                self.start_update_check();
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.update_url).hint_text(tx!("GitHub (predefinito)", "GitHub (default)")).desired_width(240.0));
+            if ui.add_enabled(self.update_rx.is_none(), egui::Button::new(tx!("Controlla ora", "Check now"))).clicked() {
+                self.start_update_check(true);
             }
         });
         if let Some(r) = &self.update_found {
-            ui.label(RichText::new(tf!("Nuova versione {}: {}", "New version {}: {}", r.version, r.notes)).color(theme::ACCENT()));
+            ui.label(RichText::new(tf!("Nuova versione {} disponibile", "New version {} available", r.number())).color(theme::ACCENT()));
             if ui.button(tx!("Scarica", "Download")).clicked() {
-                let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" }).arg(&r.url).spawn();
+                super::metaui::open_in_os(std::path::Path::new(r.download_url()));
             }
         }
     }

@@ -77,6 +77,7 @@ pub fn source_label(s: &str) -> String {
     }
     s.replace("Anteprima incorporata", "Embedded preview")
         .replace("RAW sviluppato", "Developed RAW")
+        .replace("a metà risoluzione", "at half resolution")
         .replace("animazione di", "animation of")
         .replace("fotogrammi", "frames")
         .replace("Video (fotogramma", "Video (frame")

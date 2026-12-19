@@ -307,7 +307,7 @@ fn corpus_develops_sony_raw() {
         return;
     }
     let t = std::time::Instant::now();
-    match decode::full_developed(&p) {
+    match decode::full_developed(&p, decode::Detail::Full) {
         Ok(f) => {
             println!("developed {:?} in {:?}: {}", f.size, t.elapsed(), f.source);
             assert!(f.size[0] > 4000, "full sensor resolution");
@@ -370,7 +370,7 @@ fn user_dji_dng_develops() {
         return;
     }
     let t = std::time::Instant::now();
-    let f = decode::full_developed(&p).unwrap();
+    let f = decode::full_developed(&p, decode::Detail::Full).unwrap();
     println!("DJI DNG developed {:?} in {:?}", f.size, t.elapsed());
     assert!(f.size[0] > 3000);
 }
@@ -1639,7 +1639,7 @@ fn real_raf_files() {
         crate::cache::thumb(Some(cache.path()), &p).unwrap();
         assert_eq!(crate::cache::get(cache.path(), &p).unwrap().orientation, full.orientation, "cached thumbnail");
         let t = std::time::Instant::now();
-        let dev = decode::full_developed(&p);
+        let dev = decode::full_developed(&p, decode::Detail::Full);
         match dev {
             Ok(d) => {
                 println!("  developed {:?} orientation {} in {:?}: {}", d.size, d.orientation, t.elapsed(), d.source);
@@ -1686,3 +1686,4 @@ fn real_dng_look() {
     println!("developed {}x{} {}", dev.w, dev.h, stats(&dev));
     save(&dev, "developed.png");
 }
+

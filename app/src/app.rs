@@ -77,9 +77,13 @@ struct Prefs {
     monitor_color: bool,
     workspaces: Vec<workspace::Workspace>,
     shortcuts: Vec<workspace::Shortcut>,
-    /// Update check (off by default) and where to look.
+    /// Update check at startup (on by default) and where to look (empty: GitHub).
     check_updates: bool,
     update_url: String,
+    /// A release the user chose to skip: no popup for it (a later one asks again).
+    skipped_version: String,
+    /// Version of the update preferences: 0 for settings saved when the check was off by default.
+    update_prefs: u32,
     /// "auto" (system language), "it" or "en".
     language: String,
     /// Favourite folders (Favourites panel, right-click › Add to favourites).
@@ -161,8 +165,10 @@ impl Default for Prefs {
             monitor_color: true,
             workspaces: Vec::new(),
             shortcuts: Vec::new(),
-            check_updates: false,
+            check_updates: true,
             update_url: String::new(),
+            skipped_version: String::new(),
+            update_prefs: 0,
             language: "auto".into(),
             favorites: Vec::new(),
             export_presets: Vec::new(),
@@ -194,8 +200,25 @@ struct Full {
     hist: Box<[[u32; 256]; 4]>,
     orientation: u8,
     size: [usize; 2],
+    /// A RAW developed at screen detail: the textures hold half of `size`.
+    reduced: bool,
     source: String,
     exif: Vec<(String, String)>,
+}
+
+impl Full {
+    /// 0 the camera preview (or any other source), 1 a RAW developed at screen detail, 2 in full.
+    fn rank(&self) -> u8 {
+        rank_of(&self.source, self.reduced)
+    }
+}
+
+fn rank_of(source: &str, reduced: bool) -> u8 {
+    match (source.starts_with("RAW sviluppato"), reduced) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) => 2,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,13 +291,19 @@ pub struct App {
     menu_queue: Vec<String>,
     #[cfg(target_os = "macos")]
     native: Option<native_menu::NativeMenu>,
-    /// Items whose RAW was (or is being) developed automatically.
+    /// Items whose RAW was (or is being) developed automatically, at screen detail.
     developed: HashSet<usize>,
+    /// Items whose RAW was (or is being) developed at full resolution.
+    developed_full: HashSet<usize>,
     stacks: bool,
     stack_members: HashMap<usize, Vec<usize>>,
     workspace: workspace::WorkspaceUi,
     update_rx: Option<crossbeam_channel::Receiver<Result<Option<crate::update::Release>, String>>>,
     update_found: Option<crate::update::Release>,
+    /// The new-version popup is open.
+    update_popup: bool,
+    /// The running check was asked for by hand: it reports "up to date" and ignores a skipped version.
+    update_manual: bool,
     /// Where to save the next frame captured with the `screenshot` action.
     screenshot_to: Option<PathBuf>,
     displays: Vec<crate::display::Display>,
@@ -306,6 +335,12 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
         let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
         prefs.recent.retain(|p| p.is_dir());
+        // The update check used to be off by default with no address: turn it on once, so that
+        // everyone is told about new versions (it stays off for whoever turns it off from now on).
+        if prefs.update_prefs < 1 {
+            prefs.check_updates = true;
+            prefs.update_prefs = 1;
+        }
         let mut seen = HashSet::new();
         prefs.recent = prefs.recent.into_iter().map(|p| std::fs::canonicalize(&p).unwrap_or(p)).filter(|p| seen.insert(p.clone())).collect();
         // LUCIDA_LANG=en|it overrides the preference for this run only (screenshots, tests).
@@ -372,11 +407,14 @@ impl App {
             #[cfg(target_os = "macos")]
             native: None,
             developed: HashSet::new(),
+            developed_full: HashSet::new(),
             stacks: false,
             stack_members: HashMap::new(),
             workspace: workspace::WorkspaceUi::default(),
             update_rx: None,
             update_found: None,
+            update_popup: false,
+            update_manual: false,
             screenshot_to: None,
             displays: Vec::new(),
             display_rx: crate::display::detect_async(),
@@ -405,8 +443,9 @@ impl App {
         if let Some(p) = start {
             app.open_path(&p);
         }
-        if app.prefs.check_updates && !app.prefs.update_url.trim().is_empty() {
-            app.start_update_check();
+        // No network from the tests.
+        if app.prefs.check_updates && !cfg!(test) {
+            app.start_update_check(false);
         }
         app
     }
@@ -463,6 +502,7 @@ impl App {
         self.dates.clear();
         self.gps.clear();
         self.developed.clear();
+        self.developed_full.clear();
         self.metaui.invalidate();
         self.haystack.clear();
         self.entries.clear();
@@ -592,9 +632,9 @@ impl App {
                 Done::Failed { epoch, idx, kind, err } if epoch == self.epoch => {
                     match kind {
                         Kind::Thumb => self.thumb_req.remove(&idx),
-                        Kind::Full | Kind::Develop => self.full_req.remove(&idx),
+                        Kind::Full | Kind::Develop | Kind::DevelopFull => self.full_req.remove(&idx),
                     };
-                    if kind == Kind::Develop {
+                    if matches!(kind, Kind::Develop | Kind::DevelopFull) {
                         self.status = tf!("Sviluppo RAW non riuscito: {err}", "RAW development failed: {err}");
                         continue;
                     }
@@ -735,6 +775,14 @@ impl App {
 
     fn add_full(&mut self, ctx: &egui::Context, idx: usize, data: FullData) {
         self.full_req.remove(&idx);
+        // A late, lesser result (the screen development after the full one) never replaces a
+        // developed RAW.
+        if let Some(f) = self.fulls.get(&idx)
+            && f.rank() > 0
+            && rank_of(&data.source, data.reduced) < f.rank()
+        {
+            return;
+        }
         if data.source.starts_with("RAW sviluppato") && Some(idx) == self.current() {
             self.status = tf!("{} pronto (D)", "{} ready (D)", data.source);
         }
@@ -746,7 +794,7 @@ impl App {
         let levels = data.levels.into_iter().enumerate().map(|(n, l)| ctx.load_texture(format!("lvl{n}-{idx}"), fit_texture(l, max), TextureOptions::LINEAR)).collect();
         let clip = ctx.load_texture(format!("clip-{idx}"), fit_texture(data.clipping, max), TextureOptions::NEAREST);
         let peak = ctx.load_texture(format!("peak-{idx}"), fit_texture(data.peaking, max), TextureOptions::LINEAR);
-        self.fulls.insert(idx, Full { screen, full, levels, frames, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, source: data.source, exif: data.exif });
+        self.fulls.insert(idx, Full { screen, full, levels, frames, clip, peak, hist: data.histogram, orientation: data.orientation, size: data.size, reduced: data.reduced, source: data.source, exif: data.exif });
     }
 
     fn want_thumb(&mut self, idx: usize) {
@@ -759,15 +807,24 @@ impl App {
     fn request_fulls(&mut self) {
         let Some(cur) = self.current() else { return };
         // A small camera preview (DJI DNGs carry 960×720, some Sony 1616 px): develop the sensor
-        // data in the background so the photo under the cursor is shown at full resolution.
-        if let Some(f) = self.fulls.get(&cur)
-            && f.source.starts_with("Anteprima incorporata")
-            && f.size[0].max(f.size[1]) < 2000
-            && let Some(raw) = self.items[cur].raw.clone()
-            && self.developed.insert(cur)
-        {
-            self.loader.want(self.epoch, cur, raw, Kind::Develop);
+        // data in the background so the photo under the cursor is shown sharp. At screen detail
+        // (fast); the full resolution waits for a zoom past it.
+        if self.develop_screen(cur) {
             self.status = tx!("Anteprima piccola: sviluppo del RAW in corso…", "Small preview: developing the RAW…").into();
+        }
+        // Once the current photo is settled, the next and the previous one are developed ahead,
+        // so that moving to them shows the developed RAW at once. One at a time: they would
+        // share the cores with the current one.
+        let settled = self.fulls.get(&cur).is_some_and(|f| f.rank() > 0 || !self.developed.contains(&cur));
+        if settled {
+            let c = self.cursor as isize;
+            for p in [c + 1, c - 1] {
+                if let Some(&idx) = usize::try_from(p).ok().and_then(|p| self.view.get(p))
+                    && self.develop_screen(idx)
+                {
+                    break;
+                }
+            }
         }
         let c = self.cursor as isize;
         let mut order: Vec<usize> = [c, c + 1, c - 1, c + 2].iter().filter_map(|&p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
@@ -779,6 +836,9 @@ impl App {
         let keep: HashSet<usize> = order.iter().copied().collect();
         for d in self.loader.retain_full(|i| keep.contains(&i)) {
             self.full_req.remove(&d);
+            // A development dropped from the queue is asked for again when needed.
+            self.developed.remove(&d);
+            self.developed_full.remove(&d);
         }
         // Push lowest priority first: the worker pops the last one pushed.
         for &idx in order.iter().rev() {
@@ -788,7 +848,44 @@ impl App {
         }
         // Keep a small window of decoded images around the cursor.
         let window: HashSet<usize> = (c - 3..=c + 4).filter_map(|p| usize::try_from(p).ok()).filter_map(|p| self.view.get(p).copied()).collect();
-        self.fulls.retain(|k, _| window.contains(k) || order.contains(k));
+        let (developed, developed_full) = (&mut self.developed, &mut self.developed_full);
+        self.fulls.retain(|k, f| {
+            let keep = window.contains(k) || order.contains(k);
+            // A developed RAW dropped here is developed again when the cursor comes back; a failed
+            // development (the preview stays) is not retried.
+            if !keep && f.rank() > 0 {
+                developed.remove(k);
+                developed_full.remove(k);
+            }
+            keep
+        });
+    }
+
+    /// Queues the screen development of `idx` when its embedded preview is too small to view and
+    /// it was not asked for yet. Returns whether it was queued.
+    fn develop_screen(&mut self, idx: usize) -> bool {
+        if let Some(f) = self.fulls.get(&idx)
+            && f.source.starts_with("Anteprima incorporata")
+            && f.size[0].max(f.size[1]) < 2000
+            && let Some(raw) = self.items[idx].raw.clone()
+            && self.developed.insert(idx)
+        {
+            self.loader.want(self.epoch, idx, raw, Kind::Develop);
+            return true;
+        }
+        false
+    }
+
+    /// Queues the full-resolution development of `idx` once.
+    fn develop_full(&mut self, idx: usize) -> bool {
+        let Some(raw) = self.items[idx].raw.clone() else { return false };
+        if !self.developed_full.insert(idx) {
+            return false;
+        }
+        // The screen development is not needed any more (and never replaces the full one).
+        self.developed.insert(idx);
+        self.loader.want(self.epoch, idx, raw, Kind::DevelopFull);
+        true
     }
 
     fn evict_thumbs(&mut self, visible: &HashSet<usize>) {
@@ -957,12 +1054,15 @@ impl App {
         }
         if pressed(Key::D)
             && let Some(idx) = self.current()
-            && let Some(raw) = self.items[idx].raw.clone()
+            && self.items[idx].raw.is_some()
+            && self.fulls.get(&idx).is_none_or(|f| f.rank() < 2)
         {
             // Develop the sensor data for a real 100 % view (previews can be 1616 px).
-            self.full_req.insert(idx);
-            self.loader.want(self.epoch, idx, raw, Kind::Develop);
-            self.status = tx!("Sviluppo del RAW in corso…", "Developing the RAW…").into();
+            self.developed_full.remove(&idx);
+            if self.develop_full(idx) {
+                self.full_req.insert(idx);
+                self.status = tx!("Sviluppo del RAW in corso…", "Developing the RAW…").into();
+            }
         }
         let c = self.cursor as isize;
         let cols = if self.mode == Mode::Grid { self.grid_cols.max(1) as isize } else { 1 };
@@ -1391,6 +1491,7 @@ impl App {
         }
         let ppp = ui.ctx().pixels_per_point();
         let painter = ui.painter_at(rect);
+        let mut pending_full = false;
         if let Some(full) = self.fulls.get(&idx) {
             let disp = paint::oriented_size(full.size, ov(&self.metas, idx, full.orientation));
             let fit = (rect.width() / disp.x).min(rect.height() / disp.y).min(1.0 / ppp);
@@ -1430,6 +1531,10 @@ impl App {
                 self.pan = Vec2::ZERO;
             }
             self.shown_scale = scale;
+            // Zoomed past the half-resolution development (or the loupe on it): develop in full.
+            if full.reduced && (scale * ppp > 0.55 || self.loupe) {
+                pending_full = true;
+            }
             let img_rect = Rect::from_center_size(rect.center() + self.pan, size);
             self.draw_full(&painter, idx, full, img_rect, ppp);
             if self.loupe
@@ -1442,6 +1547,9 @@ impl App {
             paint::image(&painter, t.tex.id(), r, ov(&self.metas, idx, t.orientation), Color32::WHITE);
         } else if let Some(err) = self.failed.get(&idx) {
             painter.text(rect.center(), Align2::CENTER_CENTER, err, FontId::proportional(14.0), theme::TEXT_DIM());
+        }
+        if pending_full && self.develop_full(idx) {
+            self.status = tx!("Ingrandimento: sviluppo del RAW a piena risoluzione…", "Zoomed in: developing the RAW at full resolution…").into();
         }
         if !self.fulls.contains_key(&idx) && !self.failed.contains_key(&idx) {
             egui::Spinner::new().size(22.0).paint_at(ui, Rect::from_center_size(rect.right_top() + vec2(-24.0, 24.0), Vec2::splat(22.0)));
@@ -1522,8 +1630,26 @@ impl App {
     }
 }
 
+/// Release notes (GitHub Markdown) as plain text: headings and list markers dropped.
+fn release_notes(md: &str) -> String {
+    md.lines()
+        .map(|l| {
+            let t = l.trim_end();
+            let t = t.trim_start_matches('#').trim_start();
+            match t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+                Some(item) => format!("• {item}"),
+                None => t.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 impl App {
-    fn start_update_check(&mut self) {
+    fn start_update_check(&mut self, manual: bool) {
+        self.update_manual = manual;
         let url = self.prefs.update_url.trim().to_string();
         let (tx, rx) = crossbeam_channel::bounded(1);
         self.update_rx = Some(rx);
@@ -1567,12 +1693,73 @@ impl App {
             self.update_rx = None;
             match r {
                 Ok(Some(rel)) => {
-                    self.status = tf!("Disponibile Lucida {} (Vista › Informazioni)", "Lucida {} is available (View › About)", rel.version);
+                    self.status = tf!("Disponibile Lucida {} (Vista › Informazioni)", "Lucida {} is available (View › About)", rel.number());
+                    self.update_popup = self.update_manual || rel.number() != self.prefs.skipped_version;
                     self.update_found = Some(rel);
                 }
-                Ok(None) => self.status = tx!("Lucida è aggiornato", "Lucida is up to date").into(),
+                Ok(None) if self.update_manual => self.status = tx!("Lucida è aggiornato", "Lucida is up to date").into(),
+                Ok(None) => {}
+                Err(e) if self.update_manual => self.status = tf!("Controllo aggiornamenti non riuscito: {e}", "Update check failed: {e}"),
                 Err(e) => log::warn!("controllo aggiornamenti: {e}"),
             }
+        }
+    }
+
+    /// "A new version is available": download, remind me later (next start) or skip this version.
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if !self.update_popup {
+            return;
+        }
+        let Some(rel) = self.update_found.clone() else {
+            self.update_popup = false;
+            return;
+        };
+        enum Choice {
+            Download,
+            Later,
+            Skip,
+        }
+        let mut choice = None;
+        egui::Window::new(tx!("Aggiornamento disponibile", "Update available"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(440.0)
+            .show(ctx, |ui| {
+                ui.heading(tf!("È disponibile Lucida {}", "Lucida {} is available", rel.number()));
+                ui.label(egui::RichText::new(tf!("Hai la versione {}.", "You have version {}.", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM()));
+                let notes = release_notes(&rel.notes);
+                if !notes.is_empty() {
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        ui.label(notes);
+                    });
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(egui::RichText::new(tx!("Scarica", "Download")).strong()).fill(theme::ACCENT())).clicked() {
+                        choice = Some(Choice::Download);
+                    }
+                    if ui.button(tx!("Ricordamelo più tardi", "Remind me later")).clicked() {
+                        choice = Some(Choice::Later);
+                    }
+                    if ui.button(tx!("Salta questa versione", "Skip this version")).clicked() {
+                        choice = Some(Choice::Skip);
+                    }
+                });
+            });
+        match choice {
+            Some(Choice::Download) => {
+                metaui::open_in_os(std::path::Path::new(rel.download_url()));
+                self.update_popup = false;
+            }
+            // Asked again at the next start.
+            Some(Choice::Later) => self.update_popup = false,
+            Some(Choice::Skip) => {
+                self.prefs.skipped_version = rel.number().to_string();
+                self.update_popup = false;
+            }
+            None => {}
         }
     }
 
@@ -1595,6 +1782,7 @@ impl App {
             crate::decode::set_display_profile(chosen.and_then(|d| d.icc.as_deref().map(|v| v.as_slice())));
             // Everything on screen was converted for the previous display.
             self.developed.clear();
+        self.developed_full.clear();
             self.thumbs.clear();
             self.thumb_req.clear();
             self.fulls.clear();
@@ -1695,6 +1883,7 @@ impl eframe::App for App {
         self.about_window(&ctx);
         self.settings_window(&ctx);
         self.poll_update();
+        self.update_window(&ctx);
         self.save_screenshot(&ctx);
         self.shortcuts_window(&ctx);
         self.sync_display(&ctx);
